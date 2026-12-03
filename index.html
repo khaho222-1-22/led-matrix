@@ -26,6 +26,7 @@ button:disabled{opacity:.45}
 input[type=range]{flex:1;min-height:32px}
 input[type=file]{width:100%;font:inherit;color:var(--fg)}
 audio{width:100%;margin:8px 0}
+.bar{flex:1;height:10px;background:var(--bg);border:1px solid var(--bd);border-radius:6px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--ac)}
 .seg{display:flex;gap:8px;margin-bottom:8px}.seg button{flex:1}.seg button.sel{background:var(--ac);color:var(--acfg);border-color:var(--ac)}
 #log{background:var(--bg);border:1px solid var(--bd);border-radius:8px;height:170px;overflow:auto;padding:8px;font:12px/1.35 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all}
 .cmd{display:flex;gap:8px;margin-top:8px}.cmd button{flex:none}.cmd input{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px}
@@ -49,7 +50,11 @@ audio{width:100%;margin:8px 0}
   <input type="file" id="af" accept="audio/*">
   <audio id="au" controls></audio>
   <div class="row"><label>Độ nhạy</label><input type="range" id="ms" min="40" max="200" value="100"><output>100%</output></div>
+  <div class="row"><label>Trễ nhạc</label><input type="range" id="dl" min="0" max="500" step="10" value="0"><output>0ms</output></div>
+  <div class="row"><label>Trầm</label><div class="bar"><i id="bb"></i></div></div>
+  <div class="row"><label>Cao</label><div class="bar"><i id="bh"></i></div></div>
   <button id="mt" style="width:100%">Bật nháy theo nhạc</button>
+  <p class="hint" id="mi">chưa chạy</p>
   <p class="hint">Chip 20 nháy theo âm trầm, chip 61 nháy theo âm cao. Nhạc phát ngay trong trang này.</p>
 </div>
 
@@ -82,7 +87,7 @@ const FX1=["kitt","welcome","goodbye","adb","wave","sparkle","heart","show"];
 const $=id=>document.getElementById(id), enc=new TextEncoder(), dec=new TextDecoder();
 let dev=null, rx=null, running="", chip="20", buf="";
 let waiters=[], otherT=0;
-let musicOn=false, actx=null, an=null, fbuf=null, bn=null, mt=0, pb=.1, ph=.1, lvB=0, lvH=0, lastB=-1, lastH=-1, sending=false;
+let musicOn=false, actx=null, an=null, fbuf=null, bn=null, mt=0, pb=.1, ph=.1, lvB=0, lvH=0, lastB=-1, lastH=-1, sending=false, dly=null, mean=.1, meanH=.1, txc=0, txT=0;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 function log(t){const l=$("log");l.textContent+=t+"\n";if(l.textContent.length>12000)l.textContent=l.textContent.slice(-9000);l.scrollTop=l.scrollHeight}
@@ -163,13 +168,15 @@ function ensureAudio(){
   actx=new (window.AudioContext||window.webkitAudioContext)();
   an=actx.createAnalyser();an.fftSize=1024;an.smoothingTimeConstant=.3;
   const src=actx.createMediaElementSource($("au"));
-  src.connect(an);an.connect(actx.destination);
+  dly=actx.createDelay(1);dly.delayTime.value=$("dl").value/1000;
+  src.connect(an);src.connect(dly);dly.connect(actx.destination);
   fbuf=new Uint8Array(an.frequencyBinCount);
   const hz=actx.sampleRate/an.fftSize;
   bn=[Math.max(1,Math.round(40/hz)),Math.max(2,Math.round(250/hz)),Math.round(2000/hz),Math.round(8000/hz)];
 }
 const avg=(a,b)=>{let s=0;for(let i=a;i<b;i++)s+=fbuf[i];return s/((b-a)*255)};
 const smooth=(o,v)=>v>o?v:o*.78+v*.22;
+const clamp=x=>Math.max(0,Math.min(1,x));
 async function tick(){
   if(sending||!musicOn)return;
   sending=true;
@@ -177,12 +184,15 @@ async function tick(){
     an.getByteFrequencyData(fbuf);
     const sens=$("ms").value/100;
     const b=avg(bn[0],bn[1]), h=avg(bn[2],bn[3]);
-    pb=Math.max(.1,pb*.995,b); ph=Math.max(.1,ph*.995,h);
-    lvB=smooth(lvB,Math.min(1,b/pb*sens));
-    lvH=smooth(lvH,Math.min(1,h/ph*sens));
-    const vb=Math.round(Math.pow(lvB,1.6)*1023), vh=Math.round(Math.pow(lvH,1.6)*1023);
-    if(Math.abs(vb-lastB)>=30||(vb===0&&lastB!==0)){lastB=vb;await send("all 20 "+vb,true)}
-    if(Math.abs(vh-lastH)>=30||(vh===0&&lastH!==0)){lastH=vh;await send("all 61 "+vh,true)}
+    mean+=(b-mean)*.04; meanH+=(h-meanH)*.04;
+    lvB=smooth(lvB,clamp((b/(mean+.02)-.85)/.55*sens));
+    lvH=smooth(lvH,clamp((h/(meanH+.02)-.85)/.55*sens));
+    const vb=Math.round(Math.pow(lvB,1.4)*1023), vh=Math.round(Math.pow(lvH,1.4)*1023);
+    $("bb").style.width=(lvB*100)+"%";$("bh").style.width=(lvH*100)+"%";
+    const now=performance.now();
+    if(now-txT>1000){$("mi").textContent="audio: "+actx.state+" · gửi "+txc+" lệnh/s";txc=0;txT=now}
+    if(Math.abs(vb-lastB)>=25||(vb===0&&lastB!==0)){lastB=vb;txc++;await send("all 20 "+vb,true)}
+    if(Math.abs(vh-lastH)>=25||(vh===0&&lastH!==0)){lastH=vh;txc++;await send("all 61 "+vh,true)}
   }catch(e){}
   finally{sending=false}
 }
@@ -191,9 +201,9 @@ async function startMusic(){
   $("msg").textContent="";
   await stopFx();
   ensureAudio();await actx.resume();
-  musicOn=true;lastB=lastH=-1;pb=ph=.1;lvB=lvH=0;
+  musicOn=true;lastB=lastH=-1;mean=meanH=.1;lvB=lvH=0;txc=0;txT=0;
   $("mt").textContent="Tắt nháy theo nhạc";$("mt").classList.add("p");
-  clearInterval(mt);mt=setInterval(tick,70);
+  clearInterval(mt);mt=setInterval(tick,50);
   lockOn();
   log("[nháy theo nhạc: bật]");
   if($("au").paused)$("au").play().catch(()=>{});
@@ -215,6 +225,7 @@ document.querySelectorAll(".seg button").forEach(b=>b.onclick=()=>{chip=b.datase
   el.oninput=()=>o.textContent=el.value+u;
   el.onchange=()=>send((running==="fx"?live:idleCmd)+" "+el.value);
 });
+$("dl").oninput=()=>{const v=$("dl").value;$("dl").nextElementSibling.textContent=v+"ms";if(dly)dly.delayTime.value=v/1000};
 $("ms").oninput=()=>$("ms").nextElementSibling.textContent=$("ms").value+"%";
 $("af").onchange=()=>{
   const f=$("af").files[0];if(!f)return;

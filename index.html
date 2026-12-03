@@ -46,7 +46,7 @@ audio{width:100%;margin:8px 0}
   <div class="seg"><button data-chip="20" class="sel">Chip 20</button><button data-chip="61">Chip 61</button></div>
   <div class="grid" id="fx1"></div></div>
 
-<div class="card"><h2>Nháy theo nhạc (không cần mic)</h2>
+<div class="card"><h2>Music Visualizer (không cần mic)</h2>
   <input type="file" id="af" accept="audio/*">
   <audio id="au" controls></audio>
   <div class="row"><label>Độ nhạy</label><input type="range" id="ms" min="40" max="200" value="100"><output>100%</output></div>
@@ -55,7 +55,7 @@ audio{width:100%;margin:8px 0}
   <div class="row"><label>Cao</label><div class="bar"><i id="bh"></i></div></div>
   <button id="mt" style="width:100%">Bật nháy theo nhạc</button>
   <p class="hint" id="mi">chưa chạy</p>
-  <p class="hint">Chip 20 nháy theo âm trầm, chip 61 nháy theo âm cao. Nhạc phát ngay trong trang này.</p>
+  <p class="hint">Hai cụm LED vẽ chuyển động theo bass, mid, treble và nhịp trống. Nhạc phát ngay trong trang này.</p>
 </div>
 
 <div class="card"><h2>Tốc độ / độ sáng</h2>
@@ -87,7 +87,7 @@ const FX1=["kitt","welcome","goodbye","adb","wave","sparkle","heart","show"];
 const $=id=>document.getElementById(id), enc=new TextEncoder(), dec=new TextDecoder();
 let dev=null, rx=null, running="", chip="20", buf="";
 let waiters=[], otherT=0;
-let musicOn=false, actx=null, an=null, fbuf=null, bn=null, mt=0, pb=.1, ph=.1, lvB=0, lvH=0, lastB=-1, lastH=-1, sending=false, dly=null, mean=.1, meanH=.1, txc=0, txT=0;
+let musicOn=false, actx=null, an=null, fbuf=null, bn=null, mt=0, lvB=0, lvM=0, lvH=0, lastBeat=0, beatAt=0, sending=false, dly=null, mean=.1, meanM=.1, meanH=.1, txc=0, txT=0;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 function log(t){const l=$("log");l.textContent+=t+"\n";if(l.textContent.length>12000)l.textContent=l.textContent.slice(-9000);l.scrollTop=l.scrollHeight}
@@ -183,16 +183,29 @@ async function tick(){
   try{
     an.getByteFrequencyData(fbuf);
     const sens=$("ms").value/100;
-    const b=avg(bn[0],bn[1]), h=avg(bn[2],bn[3]);
-    mean+=(b-mean)*.04; meanH+=(h-meanH)*.04;
-    lvB=smooth(lvB,clamp((b/(mean+.02)-.85)/.55*sens));
-    lvH=smooth(lvH,clamp((h/(meanH+.02)-.85)/.55*sens));
-    const vb=Math.round(Math.pow(lvB,1.4)*1023), vh=Math.round(Math.pow(lvH,1.4)*1023);
-    $("bb").style.width=(lvB*100)+"%";$("bh").style.width=(lvH*100)+"%";
+    const b=avg(bn[0],bn[1]), m=avg(bn[1],bn[2]), h=avg(bn[2],bn[3]);
+    mean+=(b-mean)*.035; meanM+=(m-meanM)*.035; meanH+=(h-meanH)*.035;
+    lvB=smooth(lvB,clamp((b/(mean+.025)-.82)/.62*sens));
+    lvM=smooth(lvM,clamp((m/(meanM+.025)-.82)/.62*sens));
+    lvH=smooth(lvH,clamp((h/(meanH+.025)-.82)/.62*sens));
+
+    // Phát hiện onset bass có cooldown để tránh một nhịp bị đếm nhiều lần.
+    const rise=b-lastBeat; lastBeat=b;
     const now=performance.now();
-    if(now-txT>1000){$("mi").textContent="audio: "+actx.state+" · gửi "+txc+" lệnh/s";txc=0;txT=now}
-    if(Math.abs(vb-lastB)>=25||(vb===0&&lastB!==0)){lastB=vb;txc++;await send("all 20 "+vb,true)}
-    if(Math.abs(vh-lastH)>=25||(vh===0&&lastH!==0)){lastH=vh;txc++;await send("all 61 "+vh,true)}
+    let beat=0;
+    if(rise>.035 && b>.10 && now-beatAt>170){
+      beat=clamp((rise-.035)*9 + b*.35);
+      beatAt=now;
+    }
+    const vb=Math.round(lvB*255), vm=Math.round(lvM*255), vh=Math.round(lvH*255);
+    const bt=Math.round(beat*255);
+    $("bb").style.width=(lvB*100)+"%";$("bh").style.width=(lvH*100)+"%";
+    if(now-txT>1000){
+      $("mi").textContent="audio: "+actx.state+" · "+txc+" khung/s";
+      txc=0;txT=now;
+    }
+    await send("music "+vb+" "+vm+" "+vh+" "+bt,true);
+    txc++;
   }catch(e){}
   finally{sending=false}
 }
@@ -201,11 +214,11 @@ async function startMusic(){
   $("msg").textContent="";
   await stopFx();
   ensureAudio();await actx.resume();
-  musicOn=true;lastB=lastH=-1;mean=meanH=.1;lvB=lvH=0;txc=0;txT=0;
+  musicOn=true;mean=meanM=meanH=.1;lvB=lvM=lvH=0;lastBeat=0;beatAt=0;txc=0;txT=0;
   $("mt").textContent="Tắt nháy theo nhạc";$("mt").classList.add("p");
-  clearInterval(mt);mt=setInterval(tick,50);
+  clearInterval(mt);mt=setInterval(tick,80);
   lockOn();
-  log("[nháy theo nhạc: bật]");
+  log("[Music Visualizer V5: bass / mid / treble / beat · hai cụm chạy ngược chiều]");
   if($("au").paused)$("au").play().catch(()=>{});
 }
 function stopMusic(){
@@ -236,8 +249,8 @@ $("mt").onclick=async()=>{
   if(musicOn){
     stopMusic();
     while(sending)await sleep(10);
-    await send("all 20 0",true);await send("all 61 0",true);
-    log("[nháy theo nhạc: tắt]");
+    await send("all 20 1023",true);await send("all 61 1023",true);
+    log("[Music Visualizer: tắt · đèn về sáng đều theo minOn]");
   }else startMusic();
 };
 $("stop").onclick=async()=>{stopMusic();while(sending)await sleep(10);await send("stop");fxDone()};

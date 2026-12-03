@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LED Matrix BLE</title>
+<style>
+:root{--bg:#f4f5f7;--fg:#15171a;--card:#fff;--bd:#d9dce1;--ac:#0a7cff;--acfg:#fff;--mut:#667;--ok:#1a9d4b;--bad:#d33}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101214;--fg:#e8eaed;--card:#1a1d21;--bd:#2c3036;--ac:#4aa3ff;--acfg:#06121f;--mut:#9aa;--ok:#4cd07d;--bad:#ff6b6b}}
+:root[data-theme="dark"]{--bg:#101214;--fg:#e8eaed;--card:#1a1d21;--bd:#2c3036;--ac:#4aa3ff;--acfg:#06121f;--mut:#9aa;--ok:#4cd07d;--bad:#ff6b6b}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:12px;max-width:640px;margin-inline:auto}
+h1{font-size:18px;margin:4px 0 10px;display:flex;align-items:center;gap:8px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--bad)}.dot.on{background:var(--ok)}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin-bottom:12px}
+.card h2{font-size:13px;margin:0 0 8px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+button{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:11px 6px;min-height:44px}
+button:active{filter:brightness(.9)}
+button.p{background:var(--ac);color:var(--acfg);border-color:var(--ac)}
+button.d{border-color:var(--bad);color:var(--bad)}
+button:disabled{opacity:.45}
+.row{display:flex;align-items:center;gap:10px;margin:8px 0}.row label{width:64px}.row output{width:48px;text-align:right}
+input[type=range]{flex:1;min-height:32px}
+input[type=file]{width:100%;font:inherit;color:var(--fg)}
+audio{width:100%;margin:8px 0}
+.bar{flex:1;height:10px;background:var(--bg);border:1px solid var(--bd);border-radius:6px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--ac)}
+.seg{display:flex;gap:8px;margin-bottom:8px}.seg button{flex:1}.seg button.sel{background:var(--ac);color:var(--acfg);border-color:var(--ac)}
+#log{background:var(--bg);border:1px solid var(--bd);border-radius:8px;height:170px;overflow:auto;padding:8px;font:12px/1.35 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all}
+.cmd{display:flex;gap:8px;margin-top:8px}.cmd button{flex:none}.cmd input{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px}
+#msg{color:var(--mut);font-size:13px;margin:0 0 10px}
+.hint{color:var(--mut);font-size:12px;margin:6px 0 0}
+</style>
+</head>
+<body>
+<h1><span class="dot" id="dot"></span>LED Matrix BLE <span id="st" style="font-weight:400;font-size:13px;color:var(--mut)">chưa kết nối</span></h1>
+<p id="msg"></p>
+<div class="card">
+  <button class="p" id="bc" style="width:100%">Kết nối thiết bị</button>
+</div>
+
+<div class="card"><h2>Hiệu ứng 2 chip (24 LED)</h2><div class="grid" id="fx2"></div></div>
+<div class="card"><h2>Hiệu ứng 1 chip</h2>
+  <div class="seg"><button data-chip="20" class="sel">Chip 20</button><button data-chip="61">Chip 61</button></div>
+  <div class="grid" id="fx1"></div></div>
+
+<div class="card"><h2>Music Visualizer (không cần mic)</h2>
+  <input type="file" id="af" accept="audio/*">
+  <audio id="au" controls></audio>
+  <div class="row"><label>Độ nhạy</label><input type="range" id="ms" min="40" max="200" value="100"><output>100%</output></div>
+  <div class="row"><label>Trễ nhạc</label><input type="range" id="dl" min="0" max="500" step="10" value="0"><output>0ms</output></div>
+  <div class="row"><label>Trầm</label><div class="bar"><i id="bb"></i></div></div>
+  <div class="row"><label>Cao</label><div class="bar"><i id="bh"></i></div></div>
+  <button id="mt" style="width:100%">Bật nháy theo nhạc</button>
+  <p class="hint" id="mi">chưa chạy</p>
+  <p class="hint">Hai cụm LED vẽ chuyển động theo bass, mid, treble và nhịp trống. Nhạc phát ngay trong trang này.</p>
+</div>
+
+<div class="card"><h2>Tốc độ / độ sáng</h2>
+  <div class="row"><label>Tốc độ</label><input type="range" id="sp" min="25" max="300" value="100"><output>100%</output></div>
+  <div class="row"><label>Độ sáng</label><input type="range" id="br" min="5" max="100" value="100"><output>100%</output></div>
+  <div class="row"><label>Vòng lặp</label><input type="range" id="lp" min="1" max="10" value="2"><output>2</output></div>
+</div>
+
+<div class="card"><h2>Điều khiển nhanh</h2>
+  <div class="grid">
+    <button class="d" id="stop">Dừng</button>
+    <button id="on">Sáng đều</button>
+    <button id="off">Tắt hết</button>
+    <button id="m1">Mirror 1</button>
+    <button id="m0">Mirror 0</button>
+    <button id="tp">Nhiệt độ</button>
+  </div>
+</div>
+
+<div class="card"><h2>Console</h2>
+  <div id="log"></div>
+  <div class="cmd"><input id="ci" placeholder="gõ lệnh, ví dụ: help" autocapitalize="off" autocomplete="off"><button class="p" id="cs">Gửi</button></div>
+</div>
+
+<script>
+const NUS="6e400001-b5a3-f393-e0a9-e50e24dcca9e",RXU="6e400002-b5a3-f393-e0a9-e50e24dcca9e",TXU="6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+const FX2=["comet","bounce","heart","fire","ripple","cradle","domino","rpm","spectacle","startup","dual","meteor","pulse","cross","theater","wave","center","finale","mix"];
+const FX1=["kitt","welcome","goodbye","adb","wave","sparkle","heart","show"];
+const $=id=>document.getElementById(id), enc=new TextEncoder(), dec=new TextDecoder();
+let dev=null, rx=null, running="", chip="20", buf="";
+let waiters=[], otherT=0;
+let musicOn=false, actx=null, an=null, fbuf=null, bn=null, mt=0, lvB=0, lvM=0, lvH=0, lastBeat=0, beatAt=0, sending=false, dly=null, mean=.1, meanM=.1, meanH=.1, txc=0, txT=0;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+function log(t){const l=$("log");l.textContent+=t+"\n";if(l.textContent.length>12000)l.textContent=l.textContent.slice(-9000);l.scrollTop=l.scrollHeight}
+function setConn(on){$("dot").className="dot"+(on?" on":"");$("st").textContent=on?"đã kết nối":"chưa kết nối";$("bc").textContent=on?"Ngắt kết nối":"Kết nối thiết bị";document.querySelectorAll("button:not(#bc)").forEach(b=>b.disabled=!on)}
+
+/* ---- trạng thái hiệu ứng ---- */
+function fxDone(){running="";clearTimeout(otherT);waiters.splice(0).forEach(f=>f())}
+function waitDone(ms){
+  return new Promise(res=>{
+    const f=()=>{clearTimeout(t);res()};
+    const t=setTimeout(()=>{waiters=waiters.filter(w=>w!==f);res()},ms);
+    waiters.push(f);
+  });
+}
+
+function onData(e){
+  buf+=dec.decode(e.target.value,{stream:true});
+  let i;
+  while((i=buf.search(/[\r\n]/))>=0){
+    const line=buf.slice(0,i);buf=buf.slice(i+1);
+    if(!line.trim())continue;
+    const fx=/\[FX\]/.test(line);
+    if(!musicOn||fx)log(line);
+    if(/\[FX\] (COMPLETED|STOPPED|FRAME_REJECTED)/.test(line))fxDone();
+  }
+}
+async function connect(){
+  if(!navigator.bluetooth){$("msg").textContent="Trình duyệt này không hỗ trợ Web Bluetooth. Mở bằng Chrome trên Android.";return}
+  try{
+    dev=await navigator.bluetooth.requestDevice({filters:[{services:[NUS]}]});
+    dev.addEventListener("gattserverdisconnected",()=>{stopMusic();setConn(false);fxDone();log("[mất kết nối]")});
+    const s=await dev.gatt.connect(), svc=await s.getPrimaryService(NUS);
+    rx=await svc.getCharacteristic(RXU);
+    const tx=await svc.getCharacteristic(TXU);
+    await tx.startNotifications();tx.addEventListener("characteristicvaluechanged",onData);
+    setConn(true);$("msg").textContent="";log("[đã kết nối "+(dev.name||"")+"]");
+  }catch(err){log("[lỗi] "+err.message);setConn(false)}
+}
+async function send(c,quiet){
+  if(!rx)return;
+  const d=enc.encode(c+"\n");
+  for(let i=0;i<d.length;i+=20)await rx.writeValueWithoutResponse(d.slice(i,i+20));
+  if(!quiet)log("> "+c);
+}
+
+/* Dừng hiệu ứng: gửi stop rồi chờ firmware báo [FX] STOPPED (tối đa 1s) thay vì ngủ cứng 450ms */
+async function stopFx(){
+  if(musicOn)stopMusic();
+  if(!running)return;
+  const p=waitDone(1000);
+  await send("stop");
+  await p;
+  running="";
+}
+async function runFx(c,kind){
+  await stopFx();
+  running=kind||"fx";
+  /* lệnh "other" (temp, lệnh gõ tay) có thể không có [FX] COMPLETED -> tự hết hạn sau 4s */
+  clearTimeout(otherT);
+  if(running==="other")otherT=setTimeout(()=>{if(running==="other")running=""},4000);
+  await send(c);
+}
+async function idle(list){await stopFx();for(const c of list){await send(c);await sleep(60)}}
+
+/* ---- nháy theo nhạc ---- */
+let wl=null;
+async function lockOn(){
+  try{
+    if(!navigator.wakeLock||wl)return;
+    wl=await navigator.wakeLock.request("screen");
+    wl.addEventListener("release",()=>{wl=null});
+  }catch(e){}
+}
+function lockOff(){if(wl){const w=wl;wl=null;w.release().catch(()=>{})}}
+document.addEventListener("visibilitychange",()=>{if(musicOn&&document.visibilityState==="visible")lockOn()});
+function ensureAudio(){
+  if(actx)return;
+  actx=new (window.AudioContext||window.webkitAudioContext)();
+  an=actx.createAnalyser();an.fftSize=1024;an.smoothingTimeConstant=.3;
+  const src=actx.createMediaElementSource($("au"));
+  dly=actx.createDelay(1);dly.delayTime.value=$("dl").value/1000;
+  src.connect(an);src.connect(dly);dly.connect(actx.destination);
+  fbuf=new Uint8Array(an.frequencyBinCount);
+  const hz=actx.sampleRate/an.fftSize;
+  bn=[Math.max(1,Math.round(40/hz)),Math.max(2,Math.round(250/hz)),Math.round(2000/hz),Math.round(8000/hz)];
+}
+const avg=(a,b)=>{let s=0;for(let i=a;i<b;i++)s+=fbuf[i];return s/((b-a)*255)};
+const smooth=(o,v)=>v>o?v:o*.78+v*.22;
+const clamp=x=>Math.max(0,Math.min(1,x));
+async function tick(){
+  if(sending||!musicOn)return;
+  sending=true;
+  try{
+    an.getByteFrequencyData(fbuf);
+    const sens=$("ms").value/100;
+    const b=avg(bn[0],bn[1]), m=avg(bn[1],bn[2]), h=avg(bn[2],bn[3]);
+    mean+=(b-mean)*.035; meanM+=(m-meanM)*.035; meanH+=(h-meanH)*.035;
+    lvB=smooth(lvB,clamp((b/(mean+.025)-.82)/.62*sens));
+    lvM=smooth(lvM,clamp((m/(meanM+.025)-.82)/.62*sens));
+    lvH=smooth(lvH,clamp((h/(meanH+.025)-.82)/.62*sens));
+
+    // Phát hiện onset bass có cooldown để tránh một nhịp bị đếm nhiều lần.
+    const rise=b-lastBeat; lastBeat=b;
+    const now=performance.now();
+    let beat=0;
+    if(rise>.035 && b>.10 && now-beatAt>170){
+      beat=clamp((rise-.035)*9 + b*.35);
+      beatAt=now;
+    }
+    const vb=Math.round(lvB*255), vm=Math.round(lvM*255), vh=Math.round(lvH*255);
+    const bt=Math.round(beat*255);
+    $("bb").style.width=(lvB*100)+"%";$("bh").style.width=(lvH*100)+"%";
+    if(now-txT>1000){
+      $("mi").textContent="audio: "+actx.state+" · "+txc+" khung/s";
+      txc=0;txT=now;
+    }
+    await send("music "+vb+" "+vm+" "+vh+" "+bt,true);
+    txc++;
+  }catch(e){}
+  finally{sending=false}
+}
+async function startMusic(){
+  if(!$("au").src){$("msg").textContent="Chọn file nhạc trước đã.";return}
+  $("msg").textContent="";
+  await stopFx();
+  ensureAudio();await actx.resume();
+  musicOn=true;mean=meanM=meanH=.1;lvB=lvM=lvH=0;lastBeat=0;beatAt=0;txc=0;txT=0;
+  $("mt").textContent="Tắt nháy theo nhạc";$("mt").classList.add("p");
+  clearInterval(mt);mt=setInterval(tick,80);
+  lockOn();
+  log("[Music Visualizer V5: bass / mid / treble / beat · hai cụm chạy ngược chiều]");
+  if($("au").paused)$("au").play().catch(()=>{});
+}
+function stopMusic(){
+  if(!musicOn)return;
+  musicOn=false;clearInterval(mt);
+  lockOff();
+  $("mt").textContent="Bật nháy theo nhạc";$("mt").classList.remove("p");
+}
+
+$("bc").onclick=()=>{if(dev&&dev.gatt.connected)dev.gatt.disconnect();else connect()};
+FX2.forEach(n=>{const b=document.createElement("button");b.textContent=n;b.onclick=()=>runFx("fx2 "+n);$("fx2").appendChild(b)});
+FX1.forEach(n=>{const b=document.createElement("button");b.textContent=n;b.onclick=()=>runFx("fx "+n+" "+chip);$("fx1").appendChild(b)});
+document.querySelectorAll(".seg button").forEach(b=>b.onclick=()=>{chip=b.dataset.chip;document.querySelectorAll(".seg button").forEach(x=>x.classList.toggle("sel",x===b))});
+
+[["sp","speed","fxspeed","%"],["br","bright","fxbright","%"],["lp","loops","fxloops",""]].forEach(([id,live,idleCmd,u])=>{
+  const el=$(id),o=el.nextElementSibling;
+  el.oninput=()=>o.textContent=el.value+u;
+  el.onchange=()=>send((running==="fx"?live:idleCmd)+" "+el.value);
+});
+$("dl").oninput=()=>{const v=$("dl").value;$("dl").nextElementSibling.textContent=v+"ms";if(dly)dly.delayTime.value=v/1000};
+$("ms").oninput=()=>$("ms").nextElementSibling.textContent=$("ms").value+"%";
+$("af").onchange=()=>{
+  const f=$("af").files[0];if(!f)return;
+  const au=$("au");if(au.src)URL.revokeObjectURL(au.src);
+  au.src=URL.createObjectURL(f);
+};
+$("mt").onclick=async()=>{
+  if(musicOn){
+    stopMusic();
+    while(sending)await sleep(10);
+    await send("all 20 1023",true);await send("all 61 1023",true);
+    log("[Music Visualizer: tắt · đèn về sáng đều theo minOn]");
+  }else startMusic();
+};
+$("stop").onclick=async()=>{stopMusic();while(sending)await sleep(10);await send("stop");fxDone()};
+$("on").onclick=()=>idle(["all 20 1023","all 61 1023"]);
+$("off").onclick=()=>idle(["all 20 0","all 61 0"]);
+$("m1").onclick=()=>idle(["mirror 1"]);
+$("m0").onclick=()=>idle(["mirror 0"]);
+$("tp").onclick=()=>runFx("temp","other");
+const sendLine=()=>{const v=$("ci").value.trim();if(v){runFx(v,/^fx2?\s/i.test(v)?"fx":"other");$("ci").value=""}};
+$("cs").onclick=sendLine;$("ci").onkeydown=e=>{if(e.key==="Enter")sendLine()};
+setConn(false);
+</script>
+</body>
+</html>

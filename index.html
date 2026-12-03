@@ -26,6 +26,7 @@ button:disabled{opacity:.45}
 input[type=range]{flex:1;min-height:32px}
 input[type=file]{width:100%;font:inherit;color:var(--fg)}
 audio{width:100%;margin:8px 0}
+select{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px}
 .bar{flex:1;height:10px;background:var(--bg);border:1px solid var(--bd);border-radius:6px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--ac)}
 .seg{display:flex;gap:8px;margin-bottom:8px}.seg button{flex:1}.seg button.sel{background:var(--ac);color:var(--acfg);border-color:var(--ac)}
 #log{background:var(--bg);border:1px solid var(--bd);border-radius:8px;height:170px;overflow:auto;padding:8px;font:12px/1.35 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all}
@@ -49,13 +50,14 @@ audio{width:100%;margin:8px 0}
 <div class="card"><h2>Music Visualizer (không cần mic)</h2>
   <input type="file" id="af" accept="audio/*">
   <audio id="au" controls></audio>
+  <div class="row"><label>Kiểu</label><select id="mm"><option value="0">Quét ngược chiều (V5)</option><option value="1">Chớp theo nhịp trống</option><option value="2">Chạy qua lại 24 LED</option><option value="3">Vẽ thanh VU từ giữa</option></select></div>
   <div class="row"><label>Độ nhạy</label><input type="range" id="ms" min="40" max="200" value="100"><output>100%</output></div>
   <div class="row"><label>Trễ nhạc</label><input type="range" id="dl" min="0" max="500" step="10" value="0"><output>0ms</output></div>
   <div class="row"><label>Trầm</label><div class="bar"><i id="bb"></i></div></div>
   <div class="row"><label>Cao</label><div class="bar"><i id="bh"></i></div></div>
   <button id="mt" style="width:100%">Bật nháy theo nhạc</button>
   <p class="hint" id="mi">chưa chạy</p>
-  <p class="hint">Hai cụm LED vẽ chuyển động theo bass, mid, treble và nhịp trống. Nhạc phát ngay trong trang này.</p>
+  <p class="hint">Hai cụm LED vẽ chuyển động theo bass, mid, treble và nhịp trống. Nhạc phát ngay trong trang này. Kiểu Chớp: chỉ dùng khi đỗ xe hoặc trình diễn, không dùng trên đường.</p>
 </div>
 
 <div class="card"><h2>Tốc độ / độ sáng</h2>
@@ -204,7 +206,7 @@ async function tick(){
       $("mi").textContent="audio: "+actx.state+" · "+txc+" khung/s";
       txc=0;txT=now;
     }
-    await send("music "+vb+" "+vm+" "+vh+" "+bt,true);
+    await send("music "+vb+" "+vm+" "+vh+" "+bt+" "+$("mm").value,true);
     txc++;
   }catch(e){}
   finally{sending=false}
@@ -261,6 +263,7 @@ $("m0").onclick=()=>idle(["mirror 0"]);
 $("tp").onclick=()=>runFx("temp","other");
 const sendLine=()=>{const v=$("ci").value.trim();if(v){runFx(v,/^fx2?\s/i.test(v)?"fx":"other");$("ci").value=""}};
 $("cs").onclick=sendLine;$("ci").onkeydown=e=>{if(e.key==="Enter")sendLine()};
+window.addEventListener("pagehide",()=>{try{stopMusic();if(dev&&dev.gatt.connected)dev.gatt.disconnect()}catch(e){}});
 setConn(false);
 </script>
 </body>

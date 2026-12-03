@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LED Matrix BLE</title>
+<style>
+:root{--bg:#f4f5f7;--fg:#15171a;--card:#fff;--bd:#d9dce1;--ac:#0a7cff;--acfg:#fff;--mut:#667;--ok:#1a9d4b;--bad:#d33}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101214;--fg:#e8eaed;--card:#1a1d21;--bd:#2c3036;--ac:#4aa3ff;--acfg:#06121f;--mut:#9aa;--ok:#4cd07d;--bad:#ff6b6b}}
+:root[data-theme="dark"]{--bg:#101214;--fg:#e8eaed;--card:#1a1d21;--bd:#2c3036;--ac:#4aa3ff;--acfg:#06121f;--mut:#9aa;--ok:#4cd07d;--bad:#ff6b6b}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:12px;max-width:640px;margin-inline:auto}
+h1{font-size:18px;margin:4px 0 10px;display:flex;align-items:center;gap:8px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--bad)}.dot.on{background:var(--ok)}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin-bottom:12px}
+.card h2{font-size:13px;margin:0 0 8px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+button{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:11px 6px;min-height:44px}
+button:active{filter:brightness(.9)}
+button.p{background:var(--ac);color:var(--acfg);border-color:var(--ac)}
+button.d{border-color:var(--bad);color:var(--bad)}
+button:disabled{opacity:.45}
+.row{display:flex;align-items:center;gap:10px;margin:8px 0}.row label{width:64px}.row output{width:48px;text-align:right}
+input[type=range]{flex:1;min-height:32px}
+.seg{display:flex;gap:8px;margin-bottom:8px}.seg button{flex:1}.seg button.sel{background:var(--ac);color:var(--acfg);border-color:var(--ac)}
+#log{background:var(--bg);border:1px solid var(--bd);border-radius:8px;height:170px;overflow:auto;padding:8px;font:12px/1.35 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all}
+.cmd{display:flex;gap:8px;margin-top:8px}.cmd input{flex:1;font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px}
+#msg{color:var(--mut);font-size:13px;margin:0 0 10px}
+</style>
+</head>
+<body>
+<h1><span class="dot" id="dot"></span>LED Matrix BLE <span id="st" style="font-weight:400;font-size:13px;color:var(--mut)">chưa kết nối</span></h1>
+<p id="msg"></p>
+<div class="card">
+  <button class="p" id="bc" style="width:100%">Kết nối thiết bị</button>
+</div>
+
+<div class="card"><h2>Hiệu ứng 2 chip (24 LED)</h2><div class="grid" id="fx2"></div></div>
+<div class="card"><h2>Hiệu ứng 1 chip</h2>
+  <div class="seg"><button data-chip="20" class="sel">Chip 20</button><button data-chip="61">Chip 61</button></div>
+  <div class="grid" id="fx1"></div></div>
+
+<div class="card"><h2>Tốc độ / độ sáng</h2>
+  <div class="row"><label>Tốc độ</label><input type="range" id="sp" min="25" max="300" value="100"><output>100%</output></div>
+  <div class="row"><label>Độ sáng</label><input type="range" id="br" min="5" max="100" value="100"><output>100%</output></div>
+  <div class="row"><label>Vòng lặp</label><input type="range" id="lp" min="1" max="10" value="2"><output>2</output></div>
+</div>
+
+<div class="card"><h2>Điều khiển nhanh</h2>
+  <div class="grid">
+    <button class="d" id="stop">Dừng</button>
+    <button id="on">Sáng đều</button>
+    <button id="off">Tắt hết</button>
+    <button id="m1">Mirror 1</button>
+    <button id="m0">Mirror 0</button>
+    <button id="tp">Nhiệt độ</button>
+  </div>
+</div>
+
+<div class="card"><h2>Console</h2>
+  <div id="log"></div>
+  <div class="cmd"><input id="ci" placeholder="gõ lệnh, ví dụ: help" autocapitalize="off" autocomplete="off"><button class="p" id="cs">Gửi</button></div>
+</div>
+
+<script>
+const NUS="6e400001-b5a3-f393-e0a9-e50e24dcca9e",RXU="6e400002-b5a3-f393-e0a9-e50e24dcca9e",TXU="6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+const FX2=["comet","bounce","heart","fire","ripple","cradle","domino","rpm","spectacle","startup","dual","meteor","pulse","cross","theater","wave","center","finale","mix"];
+const FX1=["kitt","welcome","goodbye","adb","wave","sparkle","heart","show"];
+const $=id=>document.getElementById(id), enc=new TextEncoder(), dec=new TextDecoder();
+let dev=null, rx=null, running="", chip="20", buf="";
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+function log(t){const l=$("log");l.textContent+=t+"\n";if(l.textContent.length>12000)l.textContent=l.textContent.slice(-9000);l.scrollTop=l.scrollHeight}
+function setConn(on){$("dot").className="dot"+(on?" on":"");$("st").textContent=on?"đã kết nối":"chưa kết nối";$("bc").textContent=on?"Ngắt kết nối":"Kết nối thiết bị";document.querySelectorAll("button:not(#bc)").forEach(b=>b.disabled=!on)}
+
+function onData(e){
+  buf+=dec.decode(e.target.value,{stream:true});
+  let i;
+  while((i=buf.search(/[\r\n]/))>=0){
+    const line=buf.slice(0,i);buf=buf.slice(i+1);
+    if(!line.trim())continue;
+    log(line);
+    if(/\[FX\] (COMPLETED|STOPPED|FRAME_REJECTED)/.test(line))running="";
+  }
+}
+async function connect(){
+  if(!navigator.bluetooth){$("msg").textContent="Trình duyệt này không hỗ trợ Web Bluetooth. Mở bằng Chrome trên Android.";return}
+  try{
+    dev=await navigator.bluetooth.requestDevice({filters:[{services:[NUS]}]});
+    dev.addEventListener("gattserverdisconnected",()=>{setConn(false);running="";log("[mất kết nối]")});
+    const s=await dev.gatt.connect(), svc=await s.getPrimaryService(NUS);
+    rx=await svc.getCharacteristic(RXU);
+    const tx=await svc.getCharacteristic(TXU);
+    await tx.startNotifications();tx.addEventListener("characteristicvaluechanged",onData);
+    setConn(true);$("msg").textContent="";log("[đã kết nối "+(dev.name||"")+"]");
+  }catch(err){log("[lỗi] "+err.message);setConn(false)}
+}
+async function send(c){
+  if(!rx)return;
+  const d=enc.encode(c+"\n");
+  for(let i=0;i<d.length;i+=20)await rx.writeValueWithoutResponse(d.slice(i,i+20));
+  log("> "+c);
+}
+async function stopFx(){if(running){await send("stop");running="";await sleep(450)}}
+async function runFx(c,kind){await stopFx();running=kind||"fx";await send(c)}
+async function idle(list){await stopFx();for(const c of list){await send(c);await sleep(60)}}
+
+$("bc").onclick=()=>{if(dev&&dev.gatt.connected)dev.gatt.disconnect();else connect()};
+FX2.forEach(n=>{const b=document.createElement("button");b.textContent=n;b.onclick=()=>runFx("fx2 "+n);$("fx2").appendChild(b)});
+FX1.forEach(n=>{const b=document.createElement("button");b.textContent=n;b.onclick=()=>runFx("fx "+n+" "+chip);$("fx1").appendChild(b)});
+document.querySelectorAll(".seg button").forEach(b=>b.onclick=()=>{chip=b.dataset.chip;document.querySelectorAll(".seg button").forEach(x=>x.classList.toggle("sel",x===b))});
+
+[["sp","speed","fxspeed","%"],["br","bright","fxbright","%"],["lp","loops","fxloops",""]].forEach(([id,live,idleCmd,u])=>{
+  const el=$(id),o=el.nextElementSibling;
+  el.oninput=()=>o.textContent=el.value+u;
+  el.onchange=()=>send((running==="fx"?live:idleCmd)+" "+el.value);
+});
+$("stop").onclick=async()=>{await send("stop");running=""};
+$("on").onclick=()=>idle(["all 20 1023","all 61 1023"]);
+$("off").onclick=()=>idle(["all 20 0","all 61 0"]);
+$("m1").onclick=()=>idle(["mirror 1"]);
+$("m0").onclick=()=>idle(["mirror 0"]);
+$("tp").onclick=()=>runFx("temp","other");
+const sendLine=()=>{const v=$("ci").value.trim();if(v){runFx(v,"other");$("ci").value=""}};
+$("cs").onclick=sendLine;$("ci").onkeydown=e=>{if(e.key==="Enter")sendLine()};
+setConn(false);
+</script>
+</body>
+</html>

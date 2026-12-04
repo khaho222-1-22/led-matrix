@@ -1,0 +1,51 @@
+name: Build firmware
+
+on:
+  push:
+    branches: [main]
+    paths: ['firmware/**', '.github/workflows/build.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      SKETCH: tps9266x_probe_ULTIMATE_FX_V5_MUSIC
+      # ESP32-C3 SuperMini: USB CDC On Boot bật, phân vùng có OTA
+      FQBN: esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Cài core ESP32 + NimBLE
+        run: |
+          arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core install esp32:esp32 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli lib install "NimBLE-Arduino"
+
+      - name: Biên dịch
+        run: |
+          # arduino-cli bắt buộc thư mục trùng tên file .ino
+          mkdir -p build/$SKETCH
+          cp firmware/$SKETCH.ino build/$SKETCH/
+          arduino-cli compile --fqbn "$FQBN" --output-dir out --warnings default build/$SKETCH
+          cp out/$SKETCH.ino.bin led-matrix-ota.bin
+          cp out/$SKETCH.ino.merged.bin led-matrix-full.bin 2>/dev/null || true
+          ls -la *.bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: '*.bin'
+
+      - name: Cập nhật bản phát hành "latest"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest *.bin --title "Firmware mới nhất (${GITHUB_SHA::7})" \
+            --notes "led-matrix-ota.bin: nạp qua WiFi (lệnh ota -> 192.168.4.1). led-matrix-full.bin: nạp qua USB từ địa chỉ 0x0 (ESP Web Tools / esptool)."

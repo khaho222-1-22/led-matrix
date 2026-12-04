@@ -1012,11 +1012,16 @@ static bool musicStripFrame(uint8_t bass, uint8_t mid, uint8_t treble, uint8_t b
     if (hit > 0.25f) { musicDot(musicS, musicPos - 1.0f, 0.8f); musicDot(musicS, musicPos + 1.0f, 0.8f); }
   } else if (mode == 5) {                                  // ---- LASER ----
     // Tia mảnh, nét, nền tối như máy quét laser: mỗi hàng 1 tia quét hình sin (hàng dưới ngược pha nên 2 tia cắt chéo),
-    // vệt cực ngắn ~60 ms. Tia đi qua mọi LED nằm giữa 2 khung (không nhảy cóc) nên quét nhanh vẫn liền nét.
+    // đuôi sao chổi ~150 ms, nền tối hẳn (không có nền mờ) cho tương phản cao.
+    // Tia đi qua mọi LED nằm giữa 2 khung (không nhảy cóc) nên quét nhanh vẫn liền nét.
     // Nhịp trống: bắn "quạt tia" từ giữa ra 2 mép. Treble: tia chớp nhỏ nhấp nháy.
-    const float keep = expf(-dt / 0.06f);
+    const float keep = expf(-dt / 0.15f);
     for (int i = 0; i < 24; ++i) musicS[i] *= keep;
-    const float w = 2.0f + 11.0f * m + 7.0f * b;              // rad/s: nhạc càng mạnh quét càng nhanh
+    // Tốc độ quét: nhạc nhẹ quét chậm (~0.15 vòng/s), nhạc mạnh nhanh; lọc mượt để không giật khi nhạc đổi đột ngột.
+    static float lzW = 1.0f;
+    const float wTarget = 0.9f + 8.0f * m + 6.0f * b;         // rad/s
+    lzW += (wTarget - lzW) * (1.0f - expf(-dt / 0.35f));
+    const float w = lzW;
     const float p0 = musicPos;                               // musicPos = pha quét
     musicPos += w * dt;
     if (musicPos > 6.2831853f) musicPos -= 6.2831853f;

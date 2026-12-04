@@ -51,6 +51,7 @@ select{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--card);bo
   <input type="file" id="af" accept="audio/*">
   <audio id="au" controls></audio>
   <button id="tc" style="width:100%;margin-top:8px">Hoặc: bắt nhạc từ tab Chrome khác (YouTube, Spotify…)</button>
+  <button id="mc" style="width:100%;margin-top:8px">Hoặc: nghe nhạc bằng mic (dùng được trên điện thoại)</button>
   <div class="row"><label>Kiểu</label><select id="mm"><option value="0">Quét ngược chiều (V5)</option><option value="1">Chớp theo nhịp trống</option><option value="2">Chạy qua lại 24 LED</option><option value="3">Vẽ thanh VU từ giữa</option></select></div>
   <div class="row"><label>Độ nhạy</label><input type="range" id="ms" min="40" max="200" value="100"><output>100%</output></div>
   <div class="row"><label>Trễ nhạc</label><input type="range" id="dl" min="0" max="500" step="10" value="0"><output>0ms</output></div>
@@ -214,7 +215,7 @@ let fileSrc=null,tabSrc=null,tabStream=null;
 function useFile(){
   ensureAudio();
   if(tabSrc){tabSrc.disconnect();tabSrc=null}
-  if(tabStream){tabStream.getTracks().forEach(t=>t.stop());tabStream=null;$("tc").classList.remove("p");$("tc").textContent="Hoặc: bắt nhạc từ tab Chrome khác (YouTube, Spotify…)"}
+  endStream();
   if(!fileSrc){
     fileSrc=actx.createMediaElementSource($("au"));
     dly=actx.createDelay(1);dly.delayTime.value=$("dl").value/1000;
@@ -229,17 +230,36 @@ async function captureTab(){
     st=await navigator.mediaDevices.getDisplayMedia({video:true,audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},preferCurrentTab:false,selfBrowserSurface:"exclude",systemAudio:"include"});
   }catch(e){$("msg").textContent="Đã hủy chọn tab.";return false}
   if(!st.getAudioTracks().length){st.getTracks().forEach(t=>t.stop());$("msg").textContent="Tab không có âm thanh: nhớ bật \"Chia sẻ âm thanh của thẻ\" khi chọn tab.";return false}
+  attachStream(st,"tc","Đang bắt nhạc từ tab (bấm để dừng)");
+  return true;
+}
+async function captureMic(){
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){$("msg").textContent="Trình duyệt không cho dùng mic.";return false}
+  let st;
+  /* tắt khử vọng/khử ồn/tự chỉnh âm lượng để mic nghe nhạc trung thực */
+  try{st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
+  catch(e){$("msg").textContent="Không mở được mic (chưa cho phép?).";return false}
+  attachStream(st,"mc","Đang nghe bằng mic (bấm để dừng)");
+  return true;
+}
+const BTN0={tc:"Hoặc: bắt nhạc từ tab Chrome khác (YouTube, Spotify…)",mc:"Hoặc: nghe nhạc bằng mic (dùng được trên điện thoại)"};
+let streamBtn="";
+function attachStream(st,btn,label){
   ensureAudio();
   if(fileSrc){try{fileSrc.disconnect(an)}catch(e){}}
   if(tabSrc)tabSrc.disconnect();
   if(tabStream)tabStream.getTracks().forEach(t=>t.stop());
-  tabStream=st;
+  if(streamBtn){$(streamBtn).classList.remove("p");$(streamBtn).textContent=BTN0[streamBtn]}
+  tabStream=st;streamBtn=btn;
   tabSrc=actx.createMediaStreamSource(st);
-  tabSrc.connect(an);                       /* không nối ra loa: tab kia tự phát tiếng */
-  st.getAudioTracks()[0].onended=()=>{tabStream=null;if(tabSrc){tabSrc.disconnect();tabSrc=null}stopMusic();$("tc").classList.remove("p");$("tc").textContent="Hoặc: bắt nhạc từ tab Chrome khác (YouTube, Spotify…)";log("[đã dừng chia sẻ tab]")};
-  $("tc").classList.add("p");$("tc").textContent="Đang bắt nhạc từ tab (bấm để dừng)";
-  return true;
+  tabSrc.connect(an);                       /* không nối ra loa: nguồn kia tự phát tiếng */
+  st.getAudioTracks()[0].onended=()=>{
+    if(tabStream!==st)return;
+    tabStream=null;if(tabSrc){tabSrc.disconnect();tabSrc=null}stopMusic();
+    $(btn).classList.remove("p");$(btn).textContent=BTN0[btn];streamBtn="";log("[đã dừng nguồn âm thanh]")};
+  $(btn).classList.add("p");$(btn).textContent=label;
 }
+function endStream(){if(!tabStream)return;const t=tabStream.getAudioTracks()[0];tabStream.getTracks().forEach(x=>x.stop());if(t&&t.onended)t.onended()}
 async function startMusic(){
   if(!tabStream&&!$("au").src){$("msg").textContent="Chọn file nhạc hoặc bắt nhạc từ tab trước đã.";return}
   $("msg").textContent="";
@@ -280,11 +300,19 @@ $("af").onchange=()=>{
   if(tabStream)useFile();
 };
 $("tc").onclick=async()=>{
-  if(tabStream){tabStream.getTracks().forEach(t=>t.stop());return}   /* onended lo phần còn lại */
+  if(tabStream&&streamBtn==="tc"){endStream();return}
   if(await captureTab()){
     $("au").pause();
     if(!musicOn)await startMusic();
     log("[Bắt nhạc từ tab: để trang này hiện trên màn hình (cửa sổ riêng) để không bị Chrome làm chậm]");
+  }
+};
+$("mc").onclick=async()=>{
+  if(tabStream&&streamBtn==="mc"){endStream();return}
+  if(await captureMic()){
+    $("au").pause();
+    if(!musicOn)await startMusic();
+    log("[Nghe bằng mic: để điện thoại gần loa, giữ màn hình sáng và mở trang này]");
   }
 };
 $("mt").onclick=async()=>{

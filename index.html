@@ -52,6 +52,8 @@ select{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--card);bo
   <audio id="au" controls></audio>
   <button id="tc" style="width:100%;margin-top:8px">Hoặc: bắt nhạc từ tab Chrome khác (YouTube, Spotify…)</button>
   <button id="mc" style="width:100%;margin-top:8px">Hoặc: nghe nhạc bằng mic (dùng được trên điện thoại)</button>
+  <button id="pip" style="width:100%;margin-top:8px">⧉ Cửa sổ nổi (luôn nằm trên mọi cửa sổ)</button>
+  <div id="pipHome"><div id="pipBox">
   <div class="row"><label>Kiểu</label><select id="mm"><option value="0">Quét ngược chiều (V5)</option><option value="1">Chớp theo nhịp trống</option><option value="2">Chạy qua lại 24 LED</option><option value="3">Vẽ thanh VU từ giữa</option><option value="4">Phân vai: bass giữa · mid chạy · treble mép</option></select></div>
   <div class="row"><label>Đón nhịp</label><label style="flex:1"><input type="checkbox" id="pb" checked> đoán BPM, bật đèn trước nhịp để bù trễ Bluetooth</label></div>
   <div class="row"><label>Độ nhạy</label><input type="range" id="ms" min="40" max="200" value="100"><output>100%</output></div>
@@ -60,6 +62,7 @@ select{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--card);bo
   <div class="row"><label>Cao</label><div class="bar"><i id="bh"></i></div></div>
   <button id="mt" style="width:100%">Bật nháy theo nhạc</button>
   <p class="hint" id="mi">chưa chạy</p>
+  </div></div>
   <p class="hint">Hai cụm LED vẽ chuyển động theo bass, mid, treble và nhịp trống. Nhạc phát ngay trong trang này. Kiểu Chớp: chỉ dùng khi đỗ xe hoặc trình diễn, không dùng trên đường.</p>
 </div>
 
@@ -89,14 +92,16 @@ select{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--card);bo
 const NUS="6e400001-b5a3-f393-e0a9-e50e24dcca9e",RXU="6e400002-b5a3-f393-e0a9-e50e24dcca9e",TXU="6e400003-b5a3-f393-e0a9-e50e24dcca9e";
 const FX2=["comet","bounce","heart","fire","ripple","cradle","domino","rpm","spectacle","startup","dual","meteor","pulse","cross","theater","wave","center","finale","mix"];
 const FX1=["kitt","welcome","goodbye","adb","wave","sparkle","heart","show"];
-const $=id=>document.getElementById(id), enc=new TextEncoder(), dec=new TextDecoder();
+let pipWin=null;
+/* tìm phần tử ở trang chính, nếu không thấy thì tìm trong cửa sổ nổi (các nút đã được chuyển sang đó) */
+const $=id=>document.getElementById(id)||(pipWin&&pipWin.document.getElementById(id)), enc=new TextEncoder(), dec=new TextDecoder();
 let dev=null, rx=null, running="", chip="20", buf="";
 let waiters=[], otherT=0;
 let musicOn=false, actx=null, an=null, fbuf=null, bn=null, mt=0, lvB=0, lvM=0, lvH=0, lastBeat=0, beatAt=0, sending=false, dly=null, mean=.1, meanM=.1, meanH=.1, txc=0, txT=0;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 function log(t){const l=$("log");l.textContent+=t+"\n";if(l.textContent.length>12000)l.textContent=l.textContent.slice(-9000);l.scrollTop=l.scrollHeight}
-function setConn(on){$("dot").className="dot"+(on?" on":"");$("st").textContent=on?"đã kết nối":"chưa kết nối";$("bc").textContent=on?"Ngắt kết nối":"Kết nối thiết bị";document.querySelectorAll("button:not(#bc)").forEach(b=>b.disabled=!on)}
+function setConn(on){$("dot").className="dot"+(on?" on":"");$("st").textContent=on?"đã kết nối":"chưa kết nối";$("bc").textContent=on?"Ngắt kết nối":"Kết nối thiết bị";[document,pipWin&&pipWin.document].forEach(d=>d&&d.querySelectorAll("button:not(#bc)").forEach(b=>b.disabled=!on))}
 
 /* ---- trạng thái hiệu ứng ---- */
 function fxDone(){running="";clearTimeout(otherT);waiters.splice(0).forEach(f=>f())}
@@ -304,6 +309,29 @@ function attachStream(st,btn,label){
   $(btn).classList.add("p");$(btn).textContent=label;
 }
 function endStream(){if(!tabStream)return;const t=tabStream.getAudioTracks()[0];tabStream.getTracks().forEach(x=>x.stop());if(t&&t.onended)t.onended()}
+/* Nhịp gửi chạy trên cửa sổ nổi khi có: cửa sổ đó luôn hiện nên Chrome không làm chậm timer */
+let mtWin=window;
+function stopTick(){try{mtWin.clearInterval(mt)}catch(e){}mt=0}
+function startTick(){stopTick();mtWin=(pipWin&&!pipWin.closed)?pipWin:window;mt=mtWin.setInterval(tick,40)}
+async function openPip(){
+  if(pipWin){pipWin.close();return}
+  if(!("documentPictureInPicture" in window)){$("msg").textContent="Cửa sổ nổi cần Chrome/Edge máy tính bản 116 trở lên.";return}
+  const w=await documentPictureInPicture.requestWindow({width:360,height:330});
+  document.querySelectorAll("style").forEach(st=>w.document.head.appendChild(st.cloneNode(true)));
+  w.document.title="LED nháy theo nhạc";
+  w.document.body.style.cssText="margin:0;padding:10px;overflow:auto";
+  const box=$("pipBox");
+  w.document.body.appendChild(box);
+  pipWin=w;
+  $("pip").textContent="⧉ Đóng cửa sổ nổi";$("pip").classList.add("p");
+  if(musicOn)startTick();
+  w.addEventListener("pagehide",()=>{
+    $("pipHome").appendChild(box);            /* trả các nút về trang chính */
+    pipWin=null;
+    $("pip").textContent="⧉ Cửa sổ nổi (luôn nằm trên mọi cửa sổ)";$("pip").classList.remove("p");
+    if(musicOn)startTick();
+  });
+}
 async function startMusic(){
   if(!tabStream&&!$("au").src){$("msg").textContent="Chọn file nhạc hoặc bắt nhạc từ tab trước đã.";return}
   $("msg").textContent="";
@@ -313,14 +341,14 @@ async function startMusic(){
   await actx.resume();
   musicOn=true;mean=meanM=meanH=.1;lvB=lvM=lvH=0;lastBeat=0;txc=0;txT=0;resetBeat();
   $("mt").textContent="Tắt nháy theo nhạc";$("mt").classList.add("p");
-  clearInterval(mt);mt=setInterval(tick,40);   /* 25 khung/giây */
+  startTick();   /* 25 khung/giây */
   lockOn();
   log("[Music Visualizer V5: bass / mid / treble / beat · hai cụm chạy ngược chiều]");
   if(!tabStream&&$("au").paused)$("au").play().catch(()=>{});
 }
 function stopMusic(){
   if(!musicOn)return;
-  musicOn=false;clearInterval(mt);
+  musicOn=false;stopTick();
   lockOff();
   $("mt").textContent="Bật nháy theo nhạc";$("mt").classList.remove("p");
 }
@@ -343,6 +371,7 @@ $("af").onchange=()=>{
   au.src=URL.createObjectURL(f);
   if(tabStream)useFile();
 };
+$("pip").onclick=()=>openPip().catch(e=>{$("msg").textContent="Không mở được cửa sổ nổi: "+e.message});
 $("tc").onclick=async()=>{
   if(tabStream&&streamBtn==="tc"){endStream();return}
   if(await captureTab()){

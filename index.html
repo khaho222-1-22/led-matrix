@@ -52,7 +52,8 @@ select{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--card);bo
   <audio id="au" controls></audio>
   <button id="tc" style="width:100%;margin-top:8px">Hoặc: bắt nhạc từ tab Chrome khác (YouTube, Spotify…)</button>
   <button id="mc" style="width:100%;margin-top:8px">Hoặc: nghe nhạc bằng mic (dùng được trên điện thoại)</button>
-  <div class="row"><label>Kiểu</label><select id="mm"><option value="0">Quét ngược chiều (V5)</option><option value="1">Chớp theo nhịp trống</option><option value="2">Chạy qua lại 24 LED</option><option value="3">Vẽ thanh VU từ giữa</option></select></div>
+  <div class="row"><label>Kiểu</label><select id="mm"><option value="0">Quét ngược chiều (V5)</option><option value="1">Chớp theo nhịp trống</option><option value="2">Chạy qua lại 24 LED</option><option value="3">Vẽ thanh VU từ giữa</option><option value="4">Phân vai: bass giữa · mid chạy · treble mép</option></select></div>
+  <div class="row"><label>Đón nhịp</label><label style="flex:1"><input type="checkbox" id="pb" checked> đoán BPM, bật đèn trước nhịp để bù trễ Bluetooth</label></div>
   <div class="row"><label>Độ nhạy</label><input type="range" id="ms" min="40" max="200" value="100"><output>100%</output></div>
   <div class="row"><label>Trễ nhạc</label><input type="range" id="dl" min="0" max="500" step="10" value="0"><output>0ms</output></div>
   <div class="row"><label>Trầm</label><div class="bar"><i id="bb"></i></div></div>
@@ -176,8 +177,56 @@ function ensureAudio(){
   bn=[Math.max(1,Math.round(40/hz)),Math.max(2,Math.round(250/hz)),Math.round(2000/hz),Math.round(8000/hz)];
 }
 const avg=(a,b)=>{let s=0;for(let i=a;i<b;i++)s+=fbuf[i];return s/((b-a)*255)};
-const smooth=(o,v)=>v>o?v:o*.78+v*.22;
+const smooth=(o,v)=>v>o?v:o*.883+v*.117;   /* nhả ~ như cũ nhưng ở 40 ms/khung */
 const clamp=x=>Math.max(0,Math.min(1,x));
+/* ---- Bắt nhịp: spectral flux + ngưỡng tự thích nghi + đoán BPM ---- */
+let prevSpec=null,fluxHist=[],lastFlux=0,onsetT=[],bpm=0,bpmConf=0,period=0,anchor=0,lastReal=0,predFor=0,predAt=0;
+const LEAD=110;                           /* ms bật sớm: bù trễ Bluetooth + vẽ */
+function resetBeat(){prevSpec=null;fluxHist=[];lastFlux=0;onsetT=[];bpm=bpmConf=period=0;anchor=lastReal=predFor=predAt=0;beatAt=0}
+function updateBpm(){
+  if(onsetT.length<5){bpmConf=0;return}
+  const iv=[];
+  for(let i=1;i<onsetT.length;i++){
+    let d=onsetT[i]-onsetT[i-1];
+    while(d<330&&d>0)d*=2;              /* gập về 70-180 BPM */
+    while(d>860)d/=2;
+    if(d>=330&&d<=860)iv.push(d);
+  }
+  if(iv.length<4){bpmConf=0;return}
+  const so=[...iv].sort((a,b)=>a-b),med=so[so.length>>1];
+  const ok=iv.filter(d=>Math.abs(d-med)<med*.12);
+  bpmConf=ok.length/iv.length;
+  period=ok.reduce((x,y)=>x+y,0)/ok.length;   /* trung bình các khoảng hợp lệ: mịn hơn lưới 40 ms */
+  bpm=60000/period;
+}
+function detectBeat(now,bass){
+  if(!prevSpec)prevSpec=new Uint8Array(fbuf.length);
+  let fb=0,fo=0;
+  for(let i=1;i<bn[3];i++){const d=fbuf[i]-prevSpec[i];if(d>0){if(i<bn[1])fb+=d;else fo+=d}}
+  prevSpec.set(fbuf);
+  /* bass nặng ký hơn, các dải khác góp phần cho nhạc ít trống */
+  const f=fb/((bn[1]-1)*255)+.35*fo/((bn[3]-bn[1])*255);
+  fluxHist.push(f);if(fluxHist.length>40)fluxHist.shift();   /* ~1,6 s */
+  let m=0;for(const x of fluxHist)m+=x;m/=fluxHist.length;
+  let v=0;for(const x of fluxHist)v+=(x-m)*(x-m);const sd=Math.sqrt(v/fluxHist.length);
+  const thr=m+1.5*sd+.006;
+  const conf=$("pb").checked&&bpmConf>.55&&period>0;
+  const gap=conf?Math.max(200,period*.45):200;
+  let beat=0;
+  const onset=fluxHist.length>8&&f>thr&&f>=lastFlux&&now-lastReal>gap;   /* tính từ nhịp THẬT gần nhất, để nhịp thật ngay sau nhịp đoán vẫn được ghi nhận */
+  lastFlux=f;
+  if(onset){
+    onsetT.push(now);if(onsetT.length>16)onsetT.shift();
+    updateBpm();
+    lastReal=now;
+    if(conf&&now-predAt<period*.35){anchor=now}             /* đã bật trước nhịp này rồi, chỉ chỉnh lại pha */
+    else{beat=Math.min(1,.45+(f-thr)/(3*sd+.01)*.55);anchor=now;beatAt=now}
+  }else if(conf&&anchor&&now-lastReal<period*2.5){
+    const exp=anchor+period;
+    if(now>=exp-LEAD&&predFor!==exp){beat=.8;predFor=exp;predAt=now;beatAt=now;anchor=exp}
+  }
+  return beat;
+}
 async function tick(){
   if(sending||!musicOn)return;
   sending=true;
@@ -185,27 +234,22 @@ async function tick(){
     an.getByteFrequencyData(fbuf);
     const sens=$("ms").value/100;
     const b=avg(bn[0],bn[1]), m=avg(bn[1],bn[2]), h=avg(bn[2],bn[3]);
-    mean+=(b-mean)*.035; meanM+=(m-meanM)*.035; meanH+=(h-meanH)*.035;
+    mean+=(b-mean)*.018; meanM+=(m-meanM)*.018; meanH+=(h-meanH)*.018;
     lvB=smooth(lvB,clamp((b/(mean+.025)-.82)/.62*sens));
     lvM=smooth(lvM,clamp((m/(meanM+.025)-.82)/.62*sens));
     lvH=smooth(lvH,clamp((h/(meanH+.025)-.82)/.62*sens));
 
-    // Phát hiện onset bass có cooldown để tránh một nhịp bị đếm nhiều lần.
-    const rise=b-lastBeat; lastBeat=b;
     const now=performance.now();
-    let beat=0;
-    if(rise>.035 && b>.10 && now-beatAt>170){
-      beat=clamp((rise-.035)*9 + b*.35);
-      beatAt=now;
-    }
+    const beat=detectBeat(now,b);
     const vb=Math.round(lvB*255), vm=Math.round(lvM*255), vh=Math.round(lvH*255);
     const bt=Math.round(beat*255);
     $("bb").style.width=(lvB*100)+"%";$("bh").style.width=(lvH*100)+"%";
     if(now-txT>1000){
-      $("mi").textContent="audio: "+actx.state+" · "+txc+" khung/s";
+      $("mi").textContent="audio: "+actx.state+" · "+txc+" khung/s · "+(bpmConf>.55&&bpm?Math.round(bpm)+" BPM":"đang dò BPM…");
       txc=0;txT=now;
     }
-    await send("music "+vb+" "+vm+" "+vh+" "+bt+" "+$("mm").value,true);
+    /* lệnh ngắn "m": tối đa 20 byte kể cả \n = đúng 1 gói BLE */
+    await send("m "+vb+" "+vm+" "+vh+" "+bt+" "+$("mm").value,true);
     txc++;
   }catch(e){}
   finally{sending=false}
@@ -267,9 +311,9 @@ async function startMusic(){
   ensureAudio();
   if(!tabStream)useFile();
   await actx.resume();
-  musicOn=true;mean=meanM=meanH=.1;lvB=lvM=lvH=0;lastBeat=0;beatAt=0;txc=0;txT=0;
+  musicOn=true;mean=meanM=meanH=.1;lvB=lvM=lvH=0;lastBeat=0;txc=0;txT=0;resetBeat();
   $("mt").textContent="Tắt nháy theo nhạc";$("mt").classList.add("p");
-  clearInterval(mt);mt=setInterval(tick,80);
+  clearInterval(mt);mt=setInterval(tick,40);   /* 25 khung/giây */
   lockOn();
   log("[Music Visualizer V5: bass / mid / treble / beat · hai cụm chạy ngược chiều]");
   if(!tabStream&&$("au").paused)$("au").play().catch(()=>{});

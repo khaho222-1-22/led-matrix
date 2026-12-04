@@ -571,7 +571,9 @@ bool w662(uint8_t addr, uint8_t reg, const uint8_t *data, int n) {
   f[n + 3] = c & 0xFF; f[n + 4] = c >> 8;
   brk();
   uint8_t rx[64];
-  size_t g = transact(f, n + 5, rx, sizeof rx, 1000);
+  // Chờ trả lời sau ghi chỉ 200 µs (trước 1000 µs): khi ACK tắt chip không trả lời nên trước đây mỗi lệnh ghi
+  // tốn trọn 1 ms chờ, ~10 ms mỗi khung 2 chip. Chip trả lời (nếu có) bắt đầu trong vài chục µs nên 200 µs vẫn đủ.
+  size_t g = transact(f, n + 5, rx, sizeof rx, 200);
   if (g) printHex("  (trả lời sau ghi) ", rx, g);
   return true;
 }
@@ -632,6 +634,7 @@ void packBlock(const uint16_t *v, uint8_t *out) {
 
 // ---- Bảo vệ nhiệt: hệ số giảm sáng áp lên mọi lần ghi WIDTH (0x10) ----
 float thermScale = 1.0f;
+bool wbForceFull[2] = {false, false};   // đặt true để lần writeBlock kế tiếp ghi đủ cả khối (vd. chip vừa reset)
 void writeBlock(uint8_t addr, uint8_t reg, const uint16_t *v) {
   uint8_t b[16];
   if (reg == 0x10 && thermScale < 0.999f) {
@@ -641,8 +644,23 @@ void writeBlock(uint8_t addr, uint8_t reg, const uint16_t *v) {
   } else packBlock(v, b);
   // 12 byte đầu: lệnh ghi 12 byte. 4 byte cuối (LED 10-12): ghi lẻ từng byte bằng lệnh 1 byte.
   // Đã kiểm chứng thực tế: lệnh ghi 4 byte KHÔNG ăn -> đèn "chột" 3 LED cuối.
-  w662(addr, reg, b, 12);
-  for (int i = 12; i < 16; i++) w662(addr, reg + i, &b[i], 1);
+  // Bỏ qua phần không đổi so với lần ghi trước (chỉ cho WIDTH 0x10), nhưng cứ 500 ms ghi lại đủ cả khối
+  // để nếu chip vừa reset (mất 5V thoáng qua) thì vẫn được nạp lại ngay.
+  static uint8_t lastB[2][16];
+  static uint32_t lastFull[2] = {0, 0};
+  static bool haveLast[2] = {false, false};
+  const int ci = chipIdx(addr);
+  const uint32_t nowMs = millis();
+  const bool cache = (reg == 0x10);
+  const bool full = !cache || !haveLast[ci] || wbForceFull[ci] || nowMs - lastFull[ci] > 500;
+  wbForceFull[ci] = false;
+  if (full || memcmp(b, lastB[ci], 12)) w662(addr, reg, b, 12);
+  for (int i = 12; i < 16; i++) if (full || b[i] != lastB[ci][i]) w662(addr, reg + i, &b[i], 1);
+  if (cache) {
+    memcpy(lastB[ci], b, 16);
+    haveLast[ci] = true;
+    if (full) lastFull[ci] = nowMs;
+  }
 }
 
 // Đảo thứ tự đánh số LED (LED 1 ở đầu kia của hàng). Lệnh: flip 20
@@ -950,7 +968,11 @@ static void musicDot(float *s, float p, float v) {        // vẽ điểm sáng 
   if (i + 1 >= 0 && i + 1 < 24) s[i + 1] = fmaxf(s[i + 1], v * f);
 }
 // Nền mờ hơi nghiêng về giữa: khi boost ép minOn LED sáng 100% thì các LED gần chỗ nối được chọn, đối xứng hai bên.
-static float musicFloor(int i) { return 0.03f + 0.01f * (1.0f - fabsf(i - 11.5f) / 11.5f); }
+// 0.03 cũ qua gamma (x²) chỉ còn ~1/1023 = tắt hẳn. 0.13 -> WIDTH ~17-20, thấy rõ là nền mờ.
+static float musicFloor(int i) { return 0.13f + 0.02f * (1.0f - fabsf(i - 11.5f) / 11.5f); }
+// Giới hạn chớp toàn dải <= 3 lần/giây (chớp 3-30 Hz có thể gây khó chịu / co giật ở người nhạy cảm ánh sáng).
+static const uint32_t MUSIC_FLASH_GAP_MS = 334;
+static uint32_t musicFlashMs = 0;
 
 static bool musicStripFrame(uint8_t bass, uint8_t mid, uint8_t treble, uint8_t beat, uint8_t mode) {
   const float b = bass / 255.0f, m = mid / 255.0f, h = treble / 255.0f, hit = beat / 255.0f;
@@ -966,8 +988,8 @@ static bool musicStripFrame(uint8_t bass, uint8_t mid, uint8_t treble, uint8_t b
 
   if (mode == 1) {                                         // ---- CHỚP ----
     musicFlash = fmaxf(musicFlash - dt * 12.0f, 0.0f);     // tắt trong ~80 ms
-    if (hit > 0.25f) musicFlash = 1.0f;
-    const float lvl = fmaxf(0.04f + 0.12f * b, musicFlash);
+    if (hit > 0.25f && now - musicFlashMs >= MUSIC_FLASH_GAP_MS) { musicFlash = 1.0f; musicFlashMs = now; }
+    const float lvl = fmaxf(musicFloor(0) + 0.12f * b, musicFlash);
     for (int i = 0; i < 24; ++i) musicS[i] = lvl;
     if (minOn > 0) {                                       // boost: lõi minOn LED giữa mỗi chip luôn 100%, phần còn lại mới chớp
       const int n = minOn > 12 ? 12 : minOn, st = (12 - n) / 2;
@@ -988,6 +1010,31 @@ static bool musicStripFrame(uint8_t bass, uint8_t mid, uint8_t treble, uint8_t b
       musicDot(musicS, musicPos, 1.0f);
     }
     if (hit > 0.25f) { musicDot(musicS, musicPos - 1.0f, 0.8f); musicDot(musicS, musicPos + 1.0f, 0.8f); }
+  } else if (mode == 4) {                                  // ---- PHÂN VAI (theo từng hàng 12 LED, 2 hàng giống nhau) ----
+    // bass: vầng sáng giữa hàng, rộng theo bass · mid: cặp chấm chạy từ giữa ra hai mép
+    // treble: lấp lánh ở 3 LED mỗi mép · beat: giữa hàng lóe sáng (giới hạn <= 3 lần/giây)
+    // Bật nhanh, tắt dần ~250 ms. Vẽ theo hàng nên mirror 1 hay 0 nhìn đều đúng.
+    const float keep = expf(-dt / 0.25f);
+    float row[12];
+    for (int i = 0; i < 12; ++i) row[i] = fmaxf(musicS[i] * keep, musicFloor(i));
+    const float w = 0.6f + 3.4f * b;                         // nửa bề rộng vầng bass (LED)
+    for (int i = 0; i < 12; ++i) {
+      const float d = fabsf(i - 5.5f);
+      if (d < w) row[i] = fmaxf(row[i], (0.35f + 0.65f * b) * (1.0f - 0.5f * d / w));
+    }
+    musicPos += (2.0f + 14.0f * m) * dt;                     // LED/giây, từ giữa ra mép rồi quay lại giữa
+    if (musicPos > 5.5f) musicPos -= 5.5f;
+    if (m > 0.08f) { musicDot(row, 5.5f + musicPos, 0.5f + 0.5f * m); musicDot(row, 5.5f - musicPos, 0.5f + 0.5f * m); }
+    if (h > 0.15f) {
+      const int k = random(3), k2 = 11 - random(3);          // 1 LED ngẫu nhiên ở mỗi mép
+      row[k] = fmaxf(row[k], 0.4f + 0.6f * h);
+      row[k2] = fmaxf(row[k2], 0.4f + 0.6f * h);
+    }
+    if (hit > 0.25f && now - musicFlashMs >= MUSIC_FLASH_GAP_MS) {
+      musicFlashMs = now;
+      for (int i = 3; i <= 8; ++i) row[i] = 1.0f;
+    }
+    for (int i = 0; i < 12; ++i) { musicS[i] = row[i]; musicS[12 + i] = row[i]; }
   } else {                                                 // ---- VẼ (VU từ giữa) ----
     float e = 0.55f * b + 0.30f * m + 0.15f * h + 0.35f * hit;
     e = fminf(1.0f, e * 1.3f);
@@ -1034,9 +1081,9 @@ static bool musicFrame(uint8_t bass, uint8_t mid, uint8_t treble, uint8_t beat, 
     const float beatL = hit * expf(-(dL * dL) / 5.0f);
     const float beatR = hit * expf(-(dR * dR) / 5.0f);
 
-    left[i]  = 0.025f + barL * (0.30f + 0.48f * b + 0.18f * m)
+    left[i]  = musicFloor(i) + barL * (0.30f + 0.48f * b + 0.18f * m)
                        + h * sparkle * 0.20f + beatL * 0.45f;
-    right[i] = 0.025f + barR * (0.30f + 0.48f * b + 0.18f * m)
+    right[i] = musicFloor(12 + i) + barR * (0.30f + 0.48f * b + 0.18f * m)
                        + h * (1.0f - sparkle) * 0.20f + beatR * 0.45f;
 
     if (left[i] > 1.0f) left[i] = 1.0f;
@@ -1754,7 +1801,7 @@ int parseBytes(char *s, uint8_t *out, int max) {
 void help() {
   Serial.println(
     "help | diag2 (dual chip read-only) | outdiag (read-only output survey) | wv <20|61> (write same snapshot + verify) | baud <n> | raw <hex..> | crc <hex..> | rd <id> <reg> [n] |\n"
-    "wr <id> <reg> <hex..> | scan | scan2 | scan3 | map [addr reg] | dump <addr> | bits <addr> | sync | led <chip> <1-12> <0-1023> | all <chip> <0-1023> | eye <chip> | fx <ten> [chip] | fx2 <startup|dual|meteor|pulse|cross|theater|wave|center|comet|bounce|heart|fire|ripple|cradle|domino|rpm|spectacle|finale|mix|demo|status> | music <bass 0-255> <mid 0-255> <treble 0-255> <beat 0-255> [mode 0-3] | fxspeed <25-300> | fxbright <5-100> | fxloops <1-10> | chase2 <chip> | breathe <chip> | minon <n> | auto 0/1 | temp | therm 0/1 | tlim <bd> <td> | mirror 0/1 | flip <chip> | r <addr> <reg> <n> | w <addr> <reg> <data..> | on <id> | off <id> | chase <id> | reset | sniff | ota [matkhau] | ota off");
+    "wr <id> <reg> <hex..> | scan | scan2 | scan3 | map [addr reg] | dump <addr> | bits <addr> | sync | led <chip> <1-12> <0-1023> | all <chip> <0-1023> | eye <chip> | fx <ten> [chip] | fx2 <startup|dual|meteor|pulse|cross|theater|wave|center|comet|bounce|heart|fire|ripple|cradle|domino|rpm|spectacle|finale|mix|demo|status> | music <bass 0-255> <mid 0-255> <treble 0-255> <beat 0-255> [mode 0-4] (hoặc m ...) | fxspeed <25-300> | fxbright <5-100> | fxloops <1-10> | chase2 <chip> | breathe <chip> | minon <n> | auto 0/1 | temp | therm 0/1 | tlim <bd> <td> | mirror 0/1 | flip <chip> | r <addr> <reg> <n> | w <addr> <reg> <data..> | on <id> | off <id> | chase <id> | reset | sniff | ota [matkhau] | ota off");
 }
 
 // ---------- Tự khởi tạo + giữ trạng thái ----------
@@ -1806,6 +1853,7 @@ void keepAlive() {
     // Chỉ coi là "vừa reset" khi WIDTH trong chip về 0 hết (giá trị mặc định lúc bật nguồn)
     if (chipZero && !shadowZero) {
       setPhaseZero(chips[c]);
+      wbForceFull[c] = true;
       writeBlock(chips[c], 0x10, widthShadow[c]);
       Serial.printf("[auto] chip %02X vua bat/reset -> da ghi lai do sang\n", chips[c]);
     } else if (!shown[c] && memcmp(cur, want, 16) != 0) {
@@ -2181,7 +2229,7 @@ void loop() {
     fxLoopCount = constrain(atoi(rest), 1, 10);
     Serial.printf("fxLoops=%d\n", fxLoopCount);
   }
-  else if (!strcmp(cmd, "music")) {
+  else if (!strcmp(cmd, "music") || !strcmp(cmd, "m")) {   // "m": bản ngắn, vừa 1 gói BLE 20 byte
     char *a = strtok(rest, " "); char *b = strtok(nullptr, " ");
     char *c = strtok(nullptr, " "); char *d = strtok(nullptr, " ");
     char *e = strtok(nullptr, " ");                      // mode (tuỳ chọn, mặc định 0 = như V5)
@@ -2190,11 +2238,11 @@ void loop() {
       int mid = constrain(atoi(b), 0, 255);
       int treble = constrain(atoi(c), 0, 255);
       int beat = constrain(atoi(d), 0, 255);
-      const int mode = e ? constrain(atoi(e), 0, 3) : 0;
+      const int mode = e ? constrain(atoi(e), 0, 4) : 0;
       if (!musicFrame((uint8_t)bass, (uint8_t)mid, (uint8_t)treble, (uint8_t)beat, (uint8_t)mode))
         Serial.println("[MUSIC] FRAME_REJECTED");
     } else {
-      Serial.println("music <bass 0-255> <mid 0-255> <treble 0-255> <beat 0-255> [mode 0-3]");
+      Serial.println("music|m <bass 0-255> <mid 0-255> <treble 0-255> <beat 0-255> [mode 0-4]");
     }
   }
   else if (!strcmp(cmd, "fx")) {          // fx kitt   hoặc   fx kitt 61

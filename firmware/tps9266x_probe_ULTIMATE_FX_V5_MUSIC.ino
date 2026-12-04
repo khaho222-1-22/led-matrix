@@ -1010,6 +1010,46 @@ static bool musicStripFrame(uint8_t bass, uint8_t mid, uint8_t treble, uint8_t b
       musicDot(musicS, musicPos, 1.0f);
     }
     if (hit > 0.25f) { musicDot(musicS, musicPos - 1.0f, 0.8f); musicDot(musicS, musicPos + 1.0f, 0.8f); }
+  } else if (mode == 5) {                                  // ---- LASER ----
+    // Tia mảnh, nét, nền tối như máy quét laser: mỗi hàng 1 tia quét hình sin (hàng dưới ngược pha nên 2 tia cắt chéo),
+    // vệt cực ngắn ~60 ms. Tia đi qua mọi LED nằm giữa 2 khung (không nhảy cóc) nên quét nhanh vẫn liền nét.
+    // Nhịp trống: bắn "quạt tia" từ giữa ra 2 mép. Treble: tia chớp nhỏ nhấp nháy.
+    const float keep = expf(-dt / 0.06f);
+    for (int i = 0; i < 24; ++i) musicS[i] *= keep;
+    const float w = 2.0f + 11.0f * m + 7.0f * b;              // rad/s: nhạc càng mạnh quét càng nhanh
+    const float p0 = musicPos;                               // musicPos = pha quét
+    musicPos += w * dt;
+    if (musicPos > 6.2831853f) musicPos -= 6.2831853f;
+    const float span = musicPos >= p0 ? musicPos - p0 : musicPos + 6.2831853f - p0;
+    const int steps = 1 + (int)(span / 0.12f);               // đóng dấu dày để tia liền
+    for (int j = 1; j <= steps; ++j) {
+      const float ph = p0 + span * j / steps;
+      const float fade = 0.55f + 0.45f * j / steps;          // dấu cũ trong khung mờ hơn = vệt mờ dần
+      musicDot(musicS,      5.5f + 5.5f * sinf(ph), fade);               // hàng trên
+      musicDot(musicS + 12, 5.5f + 5.5f * sinf(ph + 3.1415927f), fade);  // hàng dưới, ngược pha
+    }
+    // quạt tia: tối đa 6 hạt bay từ giữa ra mép
+    static float lzPos[6]; static float lzVel[6]; static bool lzOn[6];
+    if (hit > 0.25f && now - musicFlashMs >= MUSIC_FLASH_GAP_MS) {
+      musicFlashMs = now;
+      const float v[3] = {18.0f, 26.0f, 36.0f};              // 3 tia mỗi phía, tốc độ khác nhau -> xòe quạt
+      for (int k = 0; k < 6; ++k) { lzOn[k] = true; lzPos[k] = 5.5f; lzVel[k] = (k < 3 ? -1.0f : 1.0f) * v[k % 3]; }
+    }
+    for (int k = 0; k < 6; ++k) {
+      if (!lzOn[k]) continue;
+      const float a = lzPos[k];
+      lzPos[k] += lzVel[k] * dt;
+      if (lzPos[k] < -0.5f || lzPos[k] > 11.5f) { lzOn[k] = false; continue; }
+      const int n = 1 + (int)(fabsf(lzPos[k] - a) / 0.5f);
+      for (int j = 1; j <= n; ++j) {
+        const float q = a + (lzPos[k] - a) * j / n;
+        musicDot(musicS, q, 1.0f); musicDot(musicS + 12, q, 1.0f);
+      }
+    }
+    if (h > 0.35f && random(100) < (int)(h * 60)) {          // lấp lánh treble
+      const int k = random(24);
+      musicS[k] = fmaxf(musicS[k], 0.5f + 0.5f * h);
+    }
   } else if (mode == 4) {                                  // ---- PHÂN VAI (theo từng hàng 12 LED, 2 hàng giống nhau) ----
     // bass: vầng sáng giữa hàng, rộng theo bass · mid: cặp chấm chạy từ giữa ra hai mép
     // treble: lấp lánh ở 3 LED mỗi mép · beat: giữa hàng lóe sáng (giới hạn <= 3 lần/giây)
@@ -1801,7 +1841,7 @@ int parseBytes(char *s, uint8_t *out, int max) {
 void help() {
   Serial.println(
     "help | diag2 (dual chip read-only) | outdiag (read-only output survey) | wv <20|61> (write same snapshot + verify) | baud <n> | raw <hex..> | crc <hex..> | rd <id> <reg> [n] |\n"
-    "wr <id> <reg> <hex..> | scan | scan2 | scan3 | map [addr reg] | dump <addr> | bits <addr> | sync | led <chip> <1-12> <0-1023> | all <chip> <0-1023> | eye <chip> | fx <ten> [chip] | fx2 <startup|dual|meteor|pulse|cross|theater|wave|center|comet|bounce|heart|fire|ripple|cradle|domino|rpm|spectacle|finale|mix|demo|status> | music <bass 0-255> <mid 0-255> <treble 0-255> <beat 0-255> [mode 0-4] (hoặc m ...) | fxspeed <25-300> | fxbright <5-100> | fxloops <1-10> | chase2 <chip> | breathe <chip> | minon <n> | auto 0/1 | temp | therm 0/1 | tlim <bd> <td> | mirror 0/1 | flip <chip> | r <addr> <reg> <n> | w <addr> <reg> <data..> | on <id> | off <id> | chase <id> | reset | sniff | ota [matkhau] | ota off");
+    "wr <id> <reg> <hex..> | scan | scan2 | scan3 | map [addr reg] | dump <addr> | bits <addr> | sync | led <chip> <1-12> <0-1023> | all <chip> <0-1023> | eye <chip> | fx <ten> [chip] | fx2 <startup|dual|meteor|pulse|cross|theater|wave|center|comet|bounce|heart|fire|ripple|cradle|domino|rpm|spectacle|finale|mix|demo|status> | music <bass 0-255> <mid 0-255> <treble 0-255> <beat 0-255> [mode 0-5] (hoặc m ...) | fxspeed <25-300> | fxbright <5-100> | fxloops <1-10> | chase2 <chip> | breathe <chip> | minon <n> | auto 0/1 | temp | therm 0/1 | tlim <bd> <td> | mirror 0/1 | flip <chip> | r <addr> <reg> <n> | w <addr> <reg> <data..> | on <id> | off <id> | chase <id> | reset | sniff | ota [matkhau] | ota off");
 }
 
 // ---------- Tự khởi tạo + giữ trạng thái ----------
@@ -2238,11 +2278,11 @@ void loop() {
       int mid = constrain(atoi(b), 0, 255);
       int treble = constrain(atoi(c), 0, 255);
       int beat = constrain(atoi(d), 0, 255);
-      const int mode = e ? constrain(atoi(e), 0, 4) : 0;
+      const int mode = e ? constrain(atoi(e), 0, 5) : 0;
       if (!musicFrame((uint8_t)bass, (uint8_t)mid, (uint8_t)treble, (uint8_t)beat, (uint8_t)mode))
         Serial.println("[MUSIC] FRAME_REJECTED");
     } else {
-      Serial.println("music|m <bass 0-255> <mid 0-255> <treble 0-255> <beat 0-255> [mode 0-4]");
+      Serial.println("music|m <bass 0-255> <mid 0-255> <treble 0-255> <beat 0-255> [mode 0-5]");
     }
   }
   else if (!strcmp(cmd, "fx")) {          // fx kitt   hoặc   fx kitt 61

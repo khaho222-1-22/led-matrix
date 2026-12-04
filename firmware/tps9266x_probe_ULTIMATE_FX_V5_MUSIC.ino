@@ -54,6 +54,9 @@ struct Win { float c, w; };   // cửa sổ tối ADB (PHẢI đặt trước m�
 // Cần thư viện NimBLE-Arduino 2.x (Library Manager: "NimBLE-Arduino" của h2zero).
 // Mọi Serial.print/read trong sketch tự chạy đồng thời qua USB và BLE nhờ #define ở cuối khối này.
 #include <NimBLEDevice.h>
+#include <WiFi.h>              // OTA: nạp firmware qua WiFi (có sẵn trong core ESP32)
+#include <WebServer.h>
+#include <Update.h>
 static decltype(Serial) &USBS = Serial;
 static const char *NUS_SVC = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
 static const char *NUS_RX  = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";   // điện thoại -> ESP
@@ -149,6 +152,84 @@ static void bleStart() {
   adv->start();
 }
 #define Serial TeeSerial        // từ đây mọi "Serial" trong sketch = USB + BLE
+// ===============================================================================================
+
+// =================== OTA: nạp firmware không dây qua WiFi ===================
+// Lệnh "ota [matkhau]" -> ESP phát WiFi "LED-OTA" (mật khẩu mặc định ledmatrix, >= 8 ký tự).
+// Điện thoại vào WiFi đó, mở http://192.168.4.1 , chọn file .bin, bấm Nạp. Xong ESP tự khởi động lại.
+// "ota off" tắt WiFi. Không ai nạp thì WiFi tự tắt sau 10 phút. Chạy hiệu ứng thì gõ "stop" trước khi nạp.
+// LƯU Ý: Tools -> Partition Scheme phải có OTA, ví dụ "Minimal SPIFFS (1.9MB APP with OTA)".
+static WebServer *otaSrv = nullptr;
+static uint32_t otaStartMs = 0;
+static bool otaBusy = false;
+static const char OTA_PAGE[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>LED OTA</title>
+<style>body{font-family:sans-serif;background:#111;color:#eee;padding:20px;max-width:480px;margin:auto}
+button{width:100%;padding:14px;font-size:18px;margin-top:12px;background:#2a7;color:#fff;border:0;border-radius:8px}
+progress{width:100%;height:22px;margin-top:12px}input{margin-top:12px;width:100%}</style></head><body>
+<h2>Nạp firmware đèn ma trận</h2><input type="file" id="f" accept=".bin">
+<button onclick="go()">Nạp</button><progress id="p" max="100" value="0"></progress><p id="s"></p>
+<script>function go(){var f=document.getElementById('f').files[0];if(!f){alert('Chọn file .bin');return}
+var x=new XMLHttpRequest(),d=new FormData();d.append('fw',f,f.name);
+x.upload.onprogress=function(e){if(e.lengthComputable){var v=Math.round(e.loaded*100/e.total);
+document.getElementById('p').value=v;document.getElementById('s').textContent='Đang nạp '+v+'%'}};
+x.onload=function(){document.getElementById('s').textContent=x.responseText};
+x.onerror=function(){document.getElementById('s').textContent='Mất kết nối (nếu đã 100% thì có thể ESP đang khởi động lại)'};
+x.open('POST','/update');x.send(d)}</script></body></html>)HTML";
+
+static void otaStop() {
+  if (!otaSrv) return;
+  otaSrv->stop();
+  delete otaSrv;
+  otaSrv = nullptr;
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_OFF);
+  otaBusy = false;
+  Serial.println("[OTA] đã tắt WiFi");
+}
+
+static void otaStart(const char *pass) {
+  if (otaSrv) { Serial.println("[OTA] đang bật sẵn: WiFi LED-OTA -> http://192.168.4.1"); return; }
+  if (!pass || strlen(pass) < 8) pass = "ledmatrix";
+  WiFi.mode(WIFI_AP);
+  if (!WiFi.softAP("LED-OTA", pass)) { Serial.println("[OTA] lỗi bật WiFi"); WiFi.mode(WIFI_OFF); return; }
+  otaSrv = new WebServer(80);
+  otaSrv->on("/", HTTP_GET, [] { otaSrv->send_P(200, "text/html", OTA_PAGE); });
+  otaSrv->on("/update", HTTP_POST,
+    [] {   // chạy sau khi nhận hết file
+      const bool ok = !Update.hasError();
+      otaSrv->sendHeader("Connection", "close");
+      otaSrv->send(200, "text/plain; charset=utf-8", ok ? "Nạp OK - ESP đang khởi động lại" : "Nạp LỖI - xem log, chưa đổi firmware");
+      otaBusy = false;
+      if (ok) { Serial.println("[OTA] khởi động lại..."); delay(800); ESP.restart(); }
+    },
+    [] {   // nhận từng khúc file
+      HTTPUpload &u = otaSrv->upload();
+      if (u.status == UPLOAD_FILE_START) {
+        otaBusy = true;
+        Serial.printf("[OTA] bắt đầu nhận %s\n", u.filename.c_str());
+        if (!Update.begin(UPDATE_SIZE_UNKNOWN)) Update.printError(Serial);
+      } else if (u.status == UPLOAD_FILE_WRITE) {
+        if (Update.write(u.buf, u.currentSize) != u.currentSize) Update.printError(Serial);
+      } else if (u.status == UPLOAD_FILE_END) {
+        if (Update.end(true)) Serial.printf("[OTA] nhận xong %u byte\n", (unsigned)u.totalSize);
+        else Update.printError(Serial);
+      } else if (u.status == UPLOAD_FILE_ABORTED) {
+        Update.abort();
+        otaBusy = false;
+        Serial.println("[OTA] bị hủy giữa chừng, firmware cũ vẫn giữ nguyên");
+      }
+    });
+  otaSrv->begin();
+  otaStartMs = millis();
+  Serial.printf("[OTA] WiFi: LED-OTA  mật khẩu: %s  ->  mở http://192.168.4.1\n", pass);
+}
+
+static void otaLoop() {
+  if (!otaSrv) return;
+  otaSrv->handleClient();
+  if (!otaBusy && millis() - otaStartMs > 600000UL) { Serial.println("[OTA] hết 10 phút"); otaStop(); }
+}
 // ===============================================================================================
 
 void thermalCheck();          // khai báo trước (dùng trong hiệu ứng)
@@ -1673,7 +1754,7 @@ int parseBytes(char *s, uint8_t *out, int max) {
 void help() {
   Serial.println(
     "help | diag2 (dual chip read-only) | outdiag (read-only output survey) | wv <20|61> (write same snapshot + verify) | baud <n> | raw <hex..> | crc <hex..> | rd <id> <reg> [n] |\n"
-    "wr <id> <reg> <hex..> | scan | scan2 | scan3 | map [addr reg] | dump <addr> | bits <addr> | sync | led <chip> <1-12> <0-1023> | all <chip> <0-1023> | eye <chip> | fx <ten> [chip] | fx2 <startup|dual|meteor|pulse|cross|theater|wave|center|comet|bounce|heart|fire|ripple|cradle|domino|rpm|spectacle|finale|mix|demo|status> | music <bass 0-255> <mid 0-255> <treble 0-255> <beat 0-255> [mode 0-3] | fxspeed <25-300> | fxbright <5-100> | fxloops <1-10> | chase2 <chip> | breathe <chip> | minon <n> | auto 0/1 | temp | therm 0/1 | tlim <bd> <td> | mirror 0/1 | flip <chip> | r <addr> <reg> <n> | w <addr> <reg> <data..> | on <id> | off <id> | chase <id> | reset | sniff");
+    "wr <id> <reg> <hex..> | scan | scan2 | scan3 | map [addr reg] | dump <addr> | bits <addr> | sync | led <chip> <1-12> <0-1023> | all <chip> <0-1023> | eye <chip> | fx <ten> [chip] | fx2 <startup|dual|meteor|pulse|cross|theater|wave|center|comet|bounce|heart|fire|ripple|cradle|domino|rpm|spectacle|finale|mix|demo|status> | music <bass 0-255> <mid 0-255> <treble 0-255> <beat 0-255> [mode 0-3] | fxspeed <25-300> | fxbright <5-100> | fxloops <1-10> | chase2 <chip> | breathe <chip> | minon <n> | auto 0/1 | temp | therm 0/1 | tlim <bd> <td> | mirror 0/1 | flip <chip> | r <addr> <reg> <n> | w <addr> <reg> <data..> | on <id> | off <id> | chase <id> | reset | sniff | ota [matkhau] | ota off");
 }
 
 // ---------- Tự khởi tạo + giữ trạng thái ----------
@@ -2006,6 +2087,7 @@ void setup() {
 }
 
 void loop() {
+  otaLoop();
   keepAlive();
   if (!Serial.available()) return;
   String line = Serial.readStringUntil('\n');
@@ -2031,6 +2113,7 @@ void loop() {
   if (!rest) rest = (char *)"";
 
   if (!strcmp(cmd, "help")) help();
+  else if (!strcmp(cmd, "ota")) { if (!strcmp(rest, "off")) otaStop(); else otaStart(rest); }
   else if (!strcmp(cmd, "baud")) { busBaud = atol(rest); busBegin(); Serial.printf("baud=%lu\n", (unsigned long)busBaud); }
   else if (!strcmp(cmd, "raw") || !strcmp(cmd, "crc")) {
     uint8_t f[40]; int n = parseBytes(rest, f, 36);

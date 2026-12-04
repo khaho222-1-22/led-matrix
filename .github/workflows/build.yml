@@ -3,7 +3,7 @@ name: Build firmware
 on:
   push:
     branches: [main]
-    paths: ['firmware/**', '.github/workflows/build.yml']
+    paths: ['firmware/**', 'flash/manifest.json', '.github/workflows/build.yml']
   workflow_dispatch:
 
 permissions:
@@ -36,6 +36,15 @@ jobs:
           cp out/$SKETCH.ino.bin led-matrix-ota.bin
           cp out/$SKETCH.ino.merged.bin led-matrix-full.bin 2>/dev/null || true
           ls -la *.bin
+
+      - name: Đưa firmware vào trang nạp web (flash.html)
+        run: |
+          cp led-matrix-full.bin flash/led-matrix-full.bin
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add flash/led-matrix-full.bin
+          git commit -m "Cập nhật firmware cho flash.html (${GITHUB_SHA::7})" || exit 0
+          git push
 
       - uses: actions/upload-artifact@v4
         with:

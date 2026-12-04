@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nạp firmware đèn ma trận</title>
+<script type="module" src="https://cdn.jsdelivr.net/npm/esp-web-tools@10/dist/web/install-button.js"></script>
+<style>body{font-family:system-ui,sans-serif;background:#111;color:#eee;max-width:560px;margin:auto;padding:24px;line-height:1.5}
+a{color:#6cf}code{background:#222;padding:2px 5px;border-radius:4px}</style></head>
+<body>
+<h2>Nạp firmware đèn ma trận qua USB</h2>
+<ol>
+<li>Cắm ESP32-C3 vào máy tính bằng cáp USB (cáp có dây dữ liệu).</li>
+<li>Bấm nút bên dưới, chọn cổng của ESP32 (thường là <code>USB JTAG/serial debug unit</code>) rồi bấm <b>Install</b>.</li>
+<li>Nếu không thấy cổng: giữ nút <b>BOOT</b>, nhấn <b>RESET</b> (hoặc rút cắm lại), thả BOOT rồi thử lại.</li>
+</ol>
+<esp-web-install-button manifest="flash/manifest.json"></esp-web-install-button>
+<p>Firmware lấy từ bản build mới nhất trên GitHub Actions. Cần Chrome hoặc Edge trên máy tính.</p>
+<p><a href="./">← Trang điều khiển BLE</a></p>
+</body></html>

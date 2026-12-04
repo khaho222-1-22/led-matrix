@@ -1,0 +1,8 @@
+{
+  "name": "Đèn ma trận VF9 (TPS9266x)",
+  "version": "latest",
+  "new_install_prompt_erase": false,
+  "builds": [
+    { "chipFamily": "ESP32-C3", "parts": [ { "path": "led-matrix-full.bin", "offset": 0 } ] }
+  ]
+}

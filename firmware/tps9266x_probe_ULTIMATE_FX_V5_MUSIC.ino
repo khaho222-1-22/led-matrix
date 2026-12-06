@@ -192,7 +192,11 @@ static void otaStart(const char *pass) {
   if (otaSrv) { Serial.println("[OTA] đang bật sẵn: WiFi LED-OTA -> http://192.168.4.1"); return; }
   if (!pass || strlen(pass) < 8) pass = "ledmatrix";
   WiFi.mode(WIFI_AP);
-  if (!WiFi.softAP("LED-OTA", pass)) { Serial.println("[OTA] lỗi bật WiFi"); WiFi.mode(WIFI_OFF); return; }
+  // Kênh 1, phát công khai, tối đa 2 máy kết nối.
+  if (!WiFi.softAP("LED-OTA", pass, 1, 0, 2)) { Serial.println("[OTA] lỗi bật WiFi"); WiFi.mode(WIFI_OFF); return; }
+  // ESP32-C3 SuperMini: anten trên board kém, phát công suất tối đa thì sóng méo -> điện thoại không thấy mạng.
+  // Hạ xuống 8.5 dBm là cách sửa phổ biến (vẫn đủ cho vài mét).
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
   otaSrv = new WebServer(80);
   otaSrv->on("/", HTTP_GET, [] { otaSrv->send_P(200, "text/html", OTA_PAGE); });
   otaSrv->on("/update", HTTP_POST,

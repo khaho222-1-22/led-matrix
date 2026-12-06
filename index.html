@@ -38,6 +38,7 @@ select{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--card);bo
 <body>
 <h1><span class="dot" id="dot"></span>LED Matrix BLE <span id="st" style="font-weight:400;font-size:13px;color:var(--mut)">chưa kết nối</span></h1>
 <p id="msg"></p>
+<div id="flt" style="display:none;padding:8px 10px;border-radius:8px;margin:6px 0;font-size:14px"></div>
 <div class="card">
   <button class="p" id="bc" style="width:100%">Kết nối thiết bị</button>
 </div>
@@ -85,6 +86,7 @@ select{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--card);bo
 
 <div class="card"><h2>Console</h2>
   <div id="log"></div>
+  <div class="row" style="gap:8px;margin:6px 0"><button id="dlog" style="flex:1">⬇ Tải log về máy</button><button id="clog" style="flex:1">Xóa log</button></div>
   <div class="cmd"><input id="ci" placeholder="gõ lệnh, ví dụ: help" autocapitalize="off" autocomplete="off"><button class="p" id="cs">Gửi</button></div>
 </div>
 
@@ -100,8 +102,32 @@ let waiters=[], otherT=0;
 let musicOn=false, actx=null, an=null, fbuf=null, bn=null, mt=0, lvB=0, lvM=0, lvH=0, lastBeat=0, beatAt=0, sending=false, dly=null, mean=.1, meanM=.1, meanH=.1, txc=0, txT=0;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
-function log(t){const l=$("log");l.textContent+=t+"\n";if(l.textContent.length>12000)l.textContent=l.textContent.slice(-9000);l.scrollTop=l.scrollHeight}
-function setConn(on){$("dot").className="dot"+(on?" on":"");$("st").textContent=on?"đã kết nối":"chưa kết nối";$("bc").textContent=on?"Ngắt kết nối":"Kết nối thiết bị";[document,pipWin&&pipWin.document].forEach(d=>d&&d.querySelectorAll("button:not(#bc)").forEach(b=>b.disabled=!on))}
+/* Log đầy đủ để tải về: có giờ, gồm cả dòng bị ẩn khi đang chạy nhạc. Giới hạn ~200k dòng. */
+const fullLog=[];
+function stamp(){const d=new Date(),p=n=>String(n).padStart(2,"0");return p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds())+"."+String(d.getMilliseconds()).padStart(3,"0")}
+function rec(t){fullLog.push(stamp()+"  "+t);if(fullLog.length>200000)fullLog.splice(0,20000)}
+function downloadLog(){
+  const d=new Date(),p=n=>String(n).padStart(2,"0");
+  const name="led-log-"+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+"-"+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds())+".txt";
+  const head="LED Matrix log · "+d.toString()+" · "+fullLog.length+" dòng\n\n";
+  const url=URL.createObjectURL(new Blob([head+fullLog.join("\n")+"\n"],{type:"text/plain;charset=utf-8"}));
+  const a=document.createElement("a");a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),5000);
+}
+/* Trạng thái lỗi LED từ dòng [FAULT] của firmware */
+const fltState={};
+function showFault(line){
+  const m=line.match(/\[FAULT\] (20|61) (.*)/);if(!m)return;
+  const row=m[1]==="20"?"Hàng trên":"Hàng dưới",t=m[2];
+  if(/^OK/.test(t))delete fltState[m[1]];
+  else if(/^NOPOWER/.test(t))fltState[m[1]]=row+": mất nguồn LED (buck tắt?)";
+  else{const l=t.match(/LED:([\d ]+)/);fltState[m[1]]=row+": lỗi LED "+(l?l[1].trim().split(/\s+/).join(", "):"?")}
+  const el=$("flt"),v=Object.values(fltState);
+  if(!v.length){el.style.display="none";return}
+  el.style.display="block";el.style.background="#5a1f1f";el.style.color="#ffd7d7";el.textContent="⚠ "+v.join(" · ");
+}
+function log(t){rec(t);const l=$("log");l.textContent+=t+"\n";if(l.textContent.length>12000)l.textContent=l.textContent.slice(-9000);l.scrollTop=l.scrollHeight}
+function setConn(on){$("dot").className="dot"+(on?" on":"");$("st").textContent=on?"đã kết nối":"chưa kết nối";$("bc").textContent=on?"Ngắt kết nối":"Kết nối thiết bị";[document,pipWin&&pipWin.document].forEach(d=>d&&d.querySelectorAll("button:not(#bc):not(#dlog):not(#clog)").forEach(b=>b.disabled=!on))}
 
 /* ---- trạng thái hiệu ứng ---- */
 function fxDone(){running="";clearTimeout(otherT);waiters.splice(0).forEach(f=>f())}
@@ -120,7 +146,9 @@ function onData(e){
     const line=buf.slice(0,i);buf=buf.slice(i+1);
     if(!line.trim())continue;
     const fx=/\[FX\]/.test(line);
-    if(!musicOn||fx)log(line);
+    const flt=/\[FAULT\]/.test(line);
+    if(flt)showFault(line);
+    if(!musicOn||fx||flt)log(line);else rec(line);
     if(/\[FX\] (COMPLETED|STOPPED|FRAME_REJECTED)/.test(line))fxDone();
   }
 }
@@ -371,6 +399,8 @@ $("af").onchange=()=>{
   au.src=URL.createObjectURL(f);
   if(tabStream)useFile();
 };
+$("dlog").onclick=downloadLog;
+$("clog").onclick=()=>{fullLog.length=0;$("log").textContent=""};
 $("pip").onclick=()=>openPip().catch(e=>{$("msg").textContent="Không mở được cửa sổ nổi: "+e.message});
 $("tc").onclick=async()=>{
   if(tabStream&&streamBtn==="tc"){endStream();return}

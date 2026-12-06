@@ -1846,7 +1846,7 @@ int parseBytes(char *s, uint8_t *out, int max) {
 void help() {
   Serial.println(
     "help | diag2 (dual chip read-only) | outdiag (read-only output survey) | wv <20|61> (write same snapshot + verify) | baud <n> | raw <hex..> | crc <hex..> | rd <id> <reg> [n] |\n"
-    "wr <id> <reg> <hex..> | scan | scan2 | scan3 | map [addr reg] | dump <addr> | bits <addr> | sync | led <chip> <1-12> <0-1023> | all <chip> <0-1023> | eye <chip> | fx <ten> [chip] | fx2 <startup|dual|meteor|pulse|cross|theater|wave|center|comet|bounce|heart|fire|ripple|cradle|domino|rpm|spectacle|finale|mix|demo|status> | music <bass 0-255> <mid 0-255> <treble 0-255> <beat 0-255> [mode 0-5] (hoặc m ...) | fxspeed <25-300> | fxbright <5-100> | fxloops <1-10> | chase2 <chip> | breathe <chip> | minon <n> | auto 0/1 | temp | therm 0/1 | tlim <bd> <td> | mirror 0/1 | flip <chip> | r <addr> <reg> <n> | w <addr> <reg> <data..> | on <id> | off <id> | chase <id> | reset | sniff | ota [matkhau] | ota off");
+    "wr <id> <reg> <hex..> | scan | scan2 | scan3 | map [addr reg] | dump <addr> | bits <addr> | sync | led <chip> <1-12> <0-1023> | all <chip> <0-1023> | eye <chip> | fx <ten> [chip] | fx2 <startup|dual|meteor|pulse|cross|theater|wave|center|comet|bounce|heart|fire|ripple|cradle|domino|rpm|spectacle|finale|mix|demo|status> | music <bass 0-255> <mid 0-255> <treble 0-255> <beat 0-255> [mode 0-5] (hoặc m ...) | fxspeed <25-300> | fxbright <5-100> | fxloops <1-10> | chase2 <chip> | breathe <chip> | minon <n> | auto 0/1 | temp | therm 0/1 | tlim <bd> <td> | mirror 0/1 | flip <chip> | r <addr> <reg> <n> | w <addr> <reg> <data..> | on <id> | off <id> | chase <id> | reset | sniff | ota [matkhau] | ota off | fault [0/1]");
 }
 
 // ---------- Tự khởi tạo + giữ trạng thái ----------
@@ -1860,7 +1860,44 @@ bool autoKeep = true;
 bool thermOn = true;
 int tStart = 200, tEnd = 180;
 float tFilt = -1;
+// ---------- Báo lỗi LED (thanh ghi 0xB0-0xB1, đã kiểm chứng thực tế) ----------
+// 12 bit, mỗi bit = 1 khóa (B0 bit0-7 = khóa 1-8, B1 bit0-3 = khóa 9-12). Chip CHỐT bit khi thấy lỗi,
+// ghi 00 để xóa. Buck tắt (LED mất điện) -> cả 12 bit bật (FF 0F).
+// Mỗi giây: đọc -> xóa -> chỉ in khi trạng thái đổi. Lỗi còn tồn tại thì chip bật lại bit ngay nên trạng thái giữ nguyên.
+// Chỉ xét kênh đang sáng đủ (WIDTH >= FAULT_MIN_W) để LED đang tắt/rất mờ không bị báo nhầm.
+bool faultOn = true;
+uint16_t faultMask[2] = {0xFFFF, 0xFFFF};   // 0xFFFF = chưa đọc lần nào
+static const uint16_t FAULT_MIN_W = 64;
+static void faultPrint(int c, uint16_t m) {
+  const uint8_t addr = c ? 0x61 : 0x20;
+  const char *row = c ? "hang duoi" : "hang tren";
+  if (m == 0) { Serial.printf("[FAULT] %02X OK (%s het loi)\n", addr, row); return; }
+  if (m == 0x0FFF) { Serial.printf("[FAULT] %02X NOPOWER (%s: ca 12 LED loi = mat nguon LED / buck tat?)\n", addr, row); return; }
+  Serial.printf("[FAULT] %02X mask=%03X (%s) LED:", addr, m, row);
+  for (int n = 1; n <= 12; n++) if (m & (1u << physIdx(addr, n))) Serial.printf(" %d", n);   // số LED logic, đã tính flip
+  Serial.println();
+}
+// force=true: đọc ngay và in kể cả khi không đổi (lệnh "fault"). Không dùng tham số mặc định (ArduinoDroid lỗi).
+void faultCheck(bool force) {
+  static uint32_t last = 0;
+  if (!force && (!faultOn || millis() - last < 1000)) return;
+  last = millis();
+  const uint8_t chips[2] = {0x20, 0x61};
+  for (int c = 0; c < 2; c++) {
+    uint8_t b[2];
+    if (r662(chips[c], 0xB0, b, 2) != 2) continue;           // chip không trả lời (chưa có 5V)
+    uint16_t raw = (b[0] | ((b[1] & 0x0F) << 8));
+    if (raw) { const uint8_t z = 0; w662(chips[c], 0xB0, &z, 1); w662(chips[c], 0xB1, &z, 1); }
+    uint16_t m = raw;
+    if (raw != 0x0FFF)                                        // mất nguồn thì báo nguyên, không lọc
+      for (int i = 0; i < 12; i++) if (widthShadow[c][i] < FAULT_MIN_W) m &= ~(1u << i);
+    if (force || m != faultMask[c]) faultPrint(c, m);
+    faultMask[c] = m;
+  }
+}
+
 void thermalCheck() {
+  faultCheck(false);
   static uint32_t last = 0;
   if (!thermOn || millis() - last < 1000) return;
   last = millis();
@@ -2257,6 +2294,10 @@ void loop() {
   }
   else if (!strcmp(cmd, "mirror")) { mirror = atoi(rest) != 0; Serial.printf("mirror=%d\n", mirror); if (mirror) setAllLeds(0x20, 1023); }
   else if (!strcmp(cmd, "temp")) tempWatch();
+  else if (!strcmp(cmd, "fault")) {      // fault = đọc + xóa ngay · fault 0/1 = tắt/bật tự kiểm tra mỗi giây
+    if (*rest) { faultOn = atoi(rest) != 0; Serial.printf("fault auto=%d\n", faultOn); }
+    else faultCheck(true);
+  }
   else if (!strcmp(cmd, "therm")) { thermOn = atoi(rest) != 0; if (!thermOn) { thermScale = 1; setAllLeds(0x20, widthShadow[0][0]); } Serial.printf("therm=%d\n", thermOn); }
   else if (!strcmp(cmd, "tlim")) { char *a = strtok(rest, " "); char *b = strtok(nullptr, " "); if (a && b) { tStart = atoi(a); tEnd = atoi(b); } Serial.printf("tlim bat dau giam=%d, toi da=%d (A0 hien tai ~%.0f, do sang %d%%)\n", tStart, tEnd, tFilt, (int)(thermScale * 100)); }
   else if (!strcmp(cmd, "auto")) { autoKeep = atoi(rest) != 0; Serial.printf("auto=%d\n", autoKeep); }

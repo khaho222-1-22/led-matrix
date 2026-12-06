@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>LED Matrix BLE</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0e1420">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
 <style>
 :root{--bg:#f4f5f7;--fg:#15171a;--card:#fff;--bd:#d9dce1;--ac:#0a7cff;--acfg:#fff;--mut:#667;--ok:#1a9d4b;--bad:#d33}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101214;--fg:#e8eaed;--card:#1a1d21;--bd:#2c3036;--ac:#4aa3ff;--acfg:#06121f;--mut:#9aa;--ok:#4cd07d;--bad:#ff6b6b}}
@@ -436,6 +440,7 @@ const sendLine=()=>{const v=$("ci").value.trim();if(v){runFx(v,/^fx2?\s/i.test(v
 $("cs").onclick=sendLine;$("ci").onkeydown=e=>{if(e.key==="Enter")sendLine()};
 window.addEventListener("pagehide",()=>{try{stopMusic();if(dev&&dev.gatt.connected)dev.gatt.disconnect()}catch(e){}});
 setConn(false);
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
 </script>
 </body>
 </html>

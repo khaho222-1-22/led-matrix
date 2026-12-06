@@ -634,7 +634,8 @@ void packBlock(const uint16_t *v, uint8_t *out) {
 
 // ---- Bảo vệ nhiệt: hệ số giảm sáng áp lên mọi lần ghi WIDTH (0x10) ----
 float thermScale = 1.0f;
-bool wbForceFull[2] = {false, false};   // đặt true để lần writeBlock kế tiếp ghi đủ cả khối (vd. chip vừa reset)
+bool wbForceFull[2] = {false, false};
+uint32_t widthChangeMs = 0;             // lần cuối WIDTH thật sự đổi (dùng để chỉ tin bit lỗi khi hình đứng yên)   // đặt true để lần writeBlock kế tiếp ghi đủ cả khối (vd. chip vừa reset)
 void writeBlock(uint8_t addr, uint8_t reg, const uint16_t *v) {
   uint8_t b[16];
   if (reg == 0x10 && thermScale < 0.999f) {
@@ -657,6 +658,7 @@ void writeBlock(uint8_t addr, uint8_t reg, const uint16_t *v) {
   if (full || memcmp(b, lastB[ci], 12)) w662(addr, reg, b, 12);
   for (int i = 12; i < 16; i++) if (full || b[i] != lastB[ci][i]) w662(addr, reg + i, &b[i], 1);
   if (cache) {
+    if (!haveLast[ci] || memcmp(b, lastB[ci], 16)) widthChangeMs = nowMs;
     memcpy(lastB[ci], b, 16);
     haveLast[ci] = true;
     if (full) lastFull[ci] = nowMs;
@@ -1865,9 +1867,12 @@ float tFilt = -1;
 // ghi 00 để xóa. Buck tắt (LED mất điện) -> cả 12 bit bật (FF 0F).
 // Mỗi giây: đọc -> xóa -> chỉ in khi trạng thái đổi. Lỗi còn tồn tại thì chip bật lại bit ngay nên trạng thái giữ nguyên.
 // Chỉ xét kênh đang sáng đủ (WIDTH >= FAULT_MIN_W) để LED đang tắt/rất mờ không bị báo nhầm.
+// Khi hiệu ứng đang chạy, buck cần vài ms để leo áp mỗi lần bật thêm LED -> chip chốt lỗi giả.
+// Nên: lỗi từng LED chỉ báo khi WIDTH đứng yên >= FAULT_STILL_MS; mất nguồn (đủ 12 bit) báo sau 3 lần liên tiếp.
 bool faultOn = true;
 uint16_t faultMask[2] = {0xFFFF, 0xFFFF};   // 0xFFFF = chưa đọc lần nào
 static const uint16_t FAULT_MIN_W = 64;
+static const uint32_t FAULT_STILL_MS = 1500;
 static void faultPrint(int c, uint16_t m) {
   const uint8_t addr = c ? 0x61 : 0x20;
   const char *row = c ? "hang duoi" : "hang tren";
@@ -1882,15 +1887,24 @@ void faultCheck(bool force) {
   static uint32_t last = 0;
   if (!force && (!faultOn || millis() - last < 1000)) return;
   last = millis();
+  static uint8_t allCnt[2] = {0, 0};
+  const bool still = millis() - widthChangeMs >= FAULT_STILL_MS;
   const uint8_t chips[2] = {0x20, 0x61};
   for (int c = 0; c < 2; c++) {
     uint8_t b[2];
     if (r662(chips[c], 0xB0, b, 2) != 2) continue;           // chip không trả lời (chưa có 5V)
     uint16_t raw = (b[0] | ((b[1] & 0x0F) << 8));
     if (raw) { const uint8_t z = 0; w662(chips[c], 0xB0, &z, 1); w662(chips[c], 0xB1, &z, 1); }
-    uint16_t m = raw;
-    if (raw != 0x0FFF)                                        // mất nguồn thì báo nguyên, không lọc
+    allCnt[c] = (raw == 0x0FFF) ? (allCnt[c] < 255 ? allCnt[c] + 1 : 255) : 0;
+    uint16_t m;
+    if (allCnt[c] >= 3 || (force && raw == 0x0FFF)) m = 0x0FFF;   // mất nguồn LED thật
+    else if (still || force) {
+      m = (raw == 0x0FFF) ? 0 : raw;                          // 1-2 lần đủ 12 bit: coi là nhiễu
       for (int i = 0; i < 12; i++) if (widthShadow[c][i] < FAULT_MIN_W) m &= ~(1u << i);
+    } else {
+      if (faultMask[c] == 0x0FFF) faultMask[c] = 0xFFFF;      // vừa có lại nguồn khi đang chạy fx -> báo lại sau
+      continue;                                               // đang chạy hiệu ứng: bỏ qua lỗi từng LED
+    }
     if (force || m != faultMask[c]) faultPrint(c, m);
     faultMask[c] = m;
   }
